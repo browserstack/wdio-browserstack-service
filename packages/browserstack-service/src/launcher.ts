@@ -70,6 +70,7 @@ import * as PERFORMANCE_SDK_EVENTS from './instrumentation/performance/constants
 import UploadAttachmentModule from './cli/modules/uploadAttachmentModule.js'
 import { BrowserstackCLI } from './cli/index.js'
 import { CLIUtils } from './cli/cliUtils.js'
+import * as RunContext from './cli/runContext.js'
 import accessibilityScripts from './scripts/accessibility-scripts.js'
 import { _fetch as fetch } from './fetchWrapper.js'
 
@@ -415,7 +416,9 @@ export default class BrowserstackLauncherService implements Services.ServiceInst
                 CLIUtils.setFrameworkDetail(WDIO_NAMING_PREFIX + config.framework, 'WebdriverIO')
                 const binconfig = CLIUtils.getBinConfig(config, capabilities as Capabilities.RequestedStandaloneCapabilities | Capabilities.RequestedStandaloneCapabilities[], this._options, this._buildTag)
                 await BrowserstackCLI.getInstance().bootstrap(this._options, config, binconfig)
+                const requestedRunner = RunContext.runnerSettings(config, capabilities)
                 this._applyServerConfigToRunner(config, capabilities as WebdriverIO.Capabilities[])
+                RunContext.noteRunner(requestedRunner, config, capabilities)
                 BStackLogger.debug(`Is CLI running ${BrowserstackCLI.getInstance().isRunning()}`)
                 PerformanceTester.end(PERFORMANCE_SDK_EVENTS.FRAMEWORK_EVENTS.START)
             }
