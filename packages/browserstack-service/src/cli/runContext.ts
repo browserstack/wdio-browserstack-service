@@ -32,6 +32,7 @@ const MAX_LINE_BYTES = 2048
 const MAX_MANIFEST_BYTES = 64 * 1024
 const MAX_WALK_LEVELS = 32
 const START_BUDGET_MS = 250
+const MAX_WORKERS_PER_CAPABILITY = 10
 const LINE_PREFIX = '[run-context] '
 const STATE_KEY = Symbol.for(`browserstack.wdio.runContext.v${SCHEMA_VERSION}`)
 
@@ -72,7 +73,7 @@ const TS_LOADERS: Array<[string, RegExp]> = [
 ]
 
 const VERSION_RE = /^v?(\d{1,4}\.\d{1,4}\.\d{1,6}(?:[-+][0-9A-Za-z.-]{1,24})?)$/
-const CID_RE = /^\d{1,4}-\d{1,6}$/
+const CID_RE = /^\d{1,4}-(\d{1,6})$/
 const REASON_RE = /^[A-Za-z0-9_]{1,40}$/
 
 const localRequire = createRequire(import.meta.url)
@@ -300,7 +301,17 @@ const packageFacts = (framework: unknown, budget: Budget): Fields | undefined =>
     return packages
 }
 
-const collectProcess = (testrunnerConfig: unknown): Fields => {
+// WDIO starts one worker per spec file per capability and numbers them `<capability>-<n>` from 0
+// (a spec-file retry keeps its cid), so only the first workers of each capability are written.
+const isSampledWorker = (): boolean => {
+    const match = String(process.env.WDIO_WORKER_ID || '').match(CID_RE)
+    return match !== null && parseInt(match[1], 10) < MAX_WORKERS_PER_CAPABILITY
+}
+
+const collectProcess = (role: Role, testrunnerConfig: unknown): Fields => {
+    if (role === 'child') {
+        return processFacts()
+    }
     const budget = { deadline: Date.now() + START_BUDGET_MS, exceeded: false }
     const facts: Fields = { node: toVersion(process.version), ...processFacts() }
     const packages = packageFacts(isRecord(testrunnerConfig) ? testrunnerConfig.framework : undefined, budget)
@@ -352,7 +363,7 @@ export const configure = (role: Role, resolvedConfig: unknown, options: unknown,
         }
         current.role = role
         current.optOut = isRecord(options) ? options.disableAutoCaptureLogs : undefined
-        current.enabled = !isCaptureOff(resolvedConfig, options)
+        current.enabled = !isCaptureOff(resolvedConfig, options) && (role === 'launcher' || isSampledWorker())
         pending = current.pending
         current.pending = []
     } catch {
@@ -367,7 +378,7 @@ export const configure = (role: Role, resolvedConfig: unknown, options: unknown,
     try {
         if (!current.processWritten) {
             current.processWritten = true
-            const facts = collectProcess(testrunnerConfig)
+            const facts = collectProcess(role, testrunnerConfig)
             if (role === 'launcher') {
                 current.launcherFacts = facts
             }
