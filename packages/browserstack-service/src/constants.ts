@@ -298,3 +298,51 @@ export const MODULE_HOOK_EVENTS = {
     APPAUTOMATE_ON_START: 'MODULE_APPAUTOMATE_ON_START',
     APPAUTOMATE_ON_DRIVER_INIT: 'MODULE_APPAUTOMATE_ON_DRIVER_INIT',
 } as const
+
+export const RUN_CONTEXT = {
+    SCHEMA_VERSION: 1,
+    MAX_LIST: 20,
+    MAX_PENDING: 20,
+    MAX_LINE_BYTES: 2048,
+    MAX_MANIFEST_BYTES: 64 * 1024,
+    MAX_WALK_LEVELS: 32,
+    START_BUDGET_MS: 250,
+    MAX_WORKERS_PER_CAPABILITY: 10,
+    LINE_PREFIX: '[run-context] ',
+    SERVICE_PACKAGE: '@wdio/browserstack-service',
+    RUNNER_PACKAGES: ['webdriverio', '@wdio/cli', '@wdio/local-runner'],
+    FRAMEWORK_PACKAGES: new Map([
+        ['mocha', '@wdio/mocha-framework'],
+        ['jasmine', '@wdio/jasmine-framework'],
+        ['cucumber', '@wdio/cucumber-framework']
+    ]),
+    FRAMEWORK_RETRIES: new Map([
+        ['mocha', ['mochaOpts', 'retries', 'mocha_opts']],
+        ['cucumber', ['cucumberOpts', 'retry', 'cucumber_opts']]
+    ]),
+    NODE_FLAGS: new Set([
+        '--require', '-r', '--import', '--loader', '--experimental-loader',
+        '--experimental-vm-modules', '--experimental-specifier-resolution', '--experimental-default-type', '--input-type',
+        '--experimental-strip-types', '--no-experimental-strip-types', '--experimental-transform-types',
+        '--experimental-require-module', '--no-experimental-require-module', '--conditions', '-C',
+        '--enable-source-maps', '--preserve-symlinks', '--preserve-symlinks-main',
+        '--inspect', '--inspect-brk', '--inspect-wait', '--inspect-port',
+        '--max-old-space-size', '--max-semi-space-size', '--stack-size', '--expose-gc',
+        '--no-warnings', '--no-deprecation', '--trace-warnings', '--trace-deprecation', '--trace-uncaught', '--disable-warning',
+        '--unhandled-rejections', '--abort-on-uncaught-exception',
+        '--openssl-legacy-provider', '--use-openssl-ca', '--use-bundled-ca', '--use-system-ca', '--dns-result-order',
+        '--tls-min-v1.0', '--tls-min-v1.2', '--tls-max-v1.2', '--insecure-http-parser',
+        '--experimental-fetch', '--no-experimental-fetch', '--experimental-global-webcrypto',
+        '--env-file', '--env-file-if-exists', '--watch', '--test'
+    ]),
+    TS_LOADERS: [
+        ['ts-node', /ts-node/],
+        ['tsx', /(^|[\\/@\s'"=])tsx([\\/\s'"]|$)/],
+        ['swc', /@swc(-node)?\/register/],
+        ['esbuild-register', /esbuild-register/],
+        ['babel', /@babel\/register/]
+    ],
+    VERSION_RE: /^v?(\d{1,4}\.\d{1,4}\.\d{1,6}(?:[-+][0-9A-Za-z.-]{1,24})?)$/,
+    CID_RE: /^\d{1,4}-(\d{1,6})$/,
+    REASON_RE: /^[A-Za-z0-9_]{1,40}$/
+} as const

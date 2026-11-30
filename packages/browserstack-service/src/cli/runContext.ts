@@ -4,7 +4,7 @@ import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 
 import { BStackLogger } from './cliLogger.js'
-import { BROWSERSTACK_DISABLE_AUTO_CAPTURE_LOGS, BSTACK_SERVICE_VERSION } from '../constants.js'
+import { BROWSERSTACK_DISABLE_AUTO_CAPTURE_LOGS, BSTACK_SERVICE_VERSION, RUN_CONTEXT } from '../constants.js'
 
 type Fields = Record<string, unknown>
 type Role = 'launcher' | 'child'
@@ -25,56 +25,12 @@ interface RunContextState {
     runner?: Fields
 }
 
-const SCHEMA_VERSION = 1
-const MAX_LIST = 20
-const MAX_PENDING = 20
-const MAX_LINE_BYTES = 2048
-const MAX_MANIFEST_BYTES = 64 * 1024
-const MAX_WALK_LEVELS = 32
-const START_BUDGET_MS = 250
-const MAX_WORKERS_PER_CAPABILITY = 10
-const LINE_PREFIX = '[run-context] '
+const {
+    SCHEMA_VERSION, MAX_LIST, MAX_PENDING, MAX_LINE_BYTES, MAX_MANIFEST_BYTES, MAX_WALK_LEVELS, START_BUDGET_MS,
+    MAX_WORKERS_PER_CAPABILITY, LINE_PREFIX, SERVICE_PACKAGE, RUNNER_PACKAGES, FRAMEWORK_PACKAGES, FRAMEWORK_RETRIES,
+    NODE_FLAGS, TS_LOADERS, VERSION_RE, CID_RE, REASON_RE
+} = RUN_CONTEXT
 const STATE_KEY = Symbol.for(`browserstack.wdio.runContext.v${SCHEMA_VERSION}`)
-
-const SERVICE_PACKAGE = '@wdio/browserstack-service'
-const RUNNER_PACKAGES = ['webdriverio', '@wdio/cli', '@wdio/local-runner']
-const FRAMEWORK_PACKAGES = new Map([
-    ['mocha', '@wdio/mocha-framework'],
-    ['jasmine', '@wdio/jasmine-framework'],
-    ['cucumber', '@wdio/cucumber-framework']
-])
-const FRAMEWORK_RETRIES = new Map([
-    ['mocha', ['mochaOpts', 'retries', 'mocha_opts']],
-    ['cucumber', ['cucumberOpts', 'retry', 'cucumber_opts']]
-])
-
-const NODE_FLAGS = new Set([
-    '--require', '-r', '--import', '--loader', '--experimental-loader',
-    '--experimental-vm-modules', '--experimental-specifier-resolution', '--experimental-default-type', '--input-type',
-    '--experimental-strip-types', '--no-experimental-strip-types', '--experimental-transform-types',
-    '--experimental-require-module', '--no-experimental-require-module', '--conditions', '-C',
-    '--enable-source-maps', '--preserve-symlinks', '--preserve-symlinks-main',
-    '--inspect', '--inspect-brk', '--inspect-wait', '--inspect-port',
-    '--max-old-space-size', '--max-semi-space-size', '--stack-size', '--expose-gc',
-    '--no-warnings', '--no-deprecation', '--trace-warnings', '--trace-deprecation', '--trace-uncaught', '--disable-warning',
-    '--unhandled-rejections', '--abort-on-uncaught-exception',
-    '--openssl-legacy-provider', '--use-openssl-ca', '--use-bundled-ca', '--use-system-ca', '--dns-result-order',
-    '--tls-min-v1.0', '--tls-min-v1.2', '--tls-max-v1.2', '--insecure-http-parser',
-    '--experimental-fetch', '--no-experimental-fetch', '--experimental-global-webcrypto',
-    '--env-file', '--env-file-if-exists', '--watch', '--test'
-])
-
-const TS_LOADERS: Array<[string, RegExp]> = [
-    ['ts-node', /ts-node/],
-    ['tsx', /(^|[\\/@\s'"=])tsx([\\/\s'"]|$)/],
-    ['swc', /@swc(-node)?\/register/],
-    ['esbuild-register', /esbuild-register/],
-    ['babel', /@babel\/register/]
-]
-
-const VERSION_RE = /^v?(\d{1,4}\.\d{1,4}\.\d{1,6}(?:[-+][0-9A-Za-z.-]{1,24})?)$/
-const CID_RE = /^\d{1,4}-(\d{1,6})$/
-const REASON_RE = /^[A-Za-z0-9_]{1,40}$/
 
 const localRequire = createRequire(import.meta.url)
 
