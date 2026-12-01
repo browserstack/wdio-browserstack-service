@@ -117,9 +117,22 @@ export default class WdioCucumberTestFramework extends TestFramework {
     /** The hook currently open on this worker — started and not yet finished. */
     private openHook: { key: string, hookId: string } | null = null
 
+    private scenarioStartedInWorker = false
+    private specFile?: string
+    private sessionReadyAt?: string
+
     constructor(testFrameworks: string[], testFrameworkVersions: Record<string, string>, binSessionId: string) {
         super(testFrameworks, testFrameworkVersions, binSessionId)
         logger.debug('WdioCucumberTestFramework: constructed')
+    }
+
+    onSessionReady(specFile: string | undefined) {
+        this.specFile = specFile
+        this.sessionReadyAt = new Date().toISOString()
+    }
+
+    hasStartedScenario(): boolean {
+        return this.scenarioStartedInWorker
     }
 
     /**
@@ -306,6 +319,7 @@ export default class WdioCucumberTestFramework extends TestFramework {
         const isHook = CLIUtils.matchHookRegex(testFrameworkState.toString().split('.')[1])
 
         if (testFrameworkState === TestFrameworkState.TEST && hookState === HookState.PRE) {
+            this.scenarioStartedInWorker = true
             // Every scenario is its own test. BEFORE_EACH hooks fire after beforeScenario, so
             // they land on the instance minted here and never on the previous scenario's.
             this.trackWdioCucumberInstance(testFrameworkState)
@@ -556,6 +570,65 @@ export default class WdioCucumberTestFramework extends TestFramework {
         })
 
         return instance
+    }
+
+    /**
+     * A detached BEFORE_ALL hook row for a worker whose session never reached a scenario (the
+     * feature's BeforeAll failed, or support code failed to load), so the session has a row to
+     * sit on. Detached for the same reason as the skip cascade: observers must not run for it.
+     */
+    buildPreScenarioHookInstance(): { instance: TestFrameworkInstance, hookId: string } {
+        const now = new Date().toISOString()
+        const filePath = this.featurePath() ?? this.specFile
+        const scope = this.cucumberData.feature?.name || (filePath ? path.relative(process.cwd(), filePath) : '')
+        const hookId = uuidv4()
+        const trackedContext = TrackedInstance.createContext(CLIUtils.getCurrentInstanceName())
+        const instance = new TestFrameworkInstance(
+            trackedContext,
+            this.getTestFrameworks(),
+            this.getTestFrameworksVersions(),
+            TestFrameworkState.BEFORE_ALL,
+            HookState.PRE
+        )
+        const hook: Record<string, unknown> = {
+            key: 'BEFORE_ALL',
+            [TestFrameworkConstants.KEY_HOOK_ID]: hookId,
+            [TestFrameworkConstants.KEY_HOOK_RESULT]: TestFrameworkConstants.DEFAULT_HOOK_RESULT,
+            [TestFrameworkConstants.KEY_EVENT_STARTED_AT]: this.sessionReadyAt ?? now,
+            [TestFrameworkConstants.KEY_HOOK_LOGS]: [],
+            [TestFrameworkConstants.KEY_HOOK_NAME]: `BEFORE_ALL for ${scope}`,
+            [KEY_HOOK_SCOPE]: scope,
+            ...resolveFeatureFilePaths(filePath),
+        }
+        const frameworkName = this.getTestFrameworks()[0]
+        instance.updateMultipleEntries({
+            [TestFrameworkConstants.KEY_TEST_FRAMEWORK_NAME]: frameworkName,
+            [TestFrameworkConstants.KEY_TEST_FRAMEWORK_VERSION]: this.getTestFrameworksVersions()[frameworkName],
+            [TestFrameworkConstants.KEY_TEST_LOGS]: [],
+            [TestFrameworkConstants.KEY_HOOKS_STARTED]: new Map([['BEFORE_ALL', [hook]]]),
+            [TestFrameworkConstants.KEY_HOOKS_FINISHED]: new Map(),
+            [TestFrameworkConstants.KEY_TEST_UUID]: uuidv4(),
+            [TestFrameworkConstants.KEY_HOOK_ID]: hookId,
+        })
+        return { instance, hookId }
+    }
+
+    finishPreScenarioHook(instance: TestFrameworkInstance) {
+        const started = (TestFramework.getState(instance, TestFrameworkConstants.KEY_HOOKS_STARTED) as Map<string, Record<string, unknown>[]>).get('BEFORE_ALL')?.[0]
+        if (!started) {
+            return
+        }
+        const now = new Date()
+        const startedAt = new Date(started[TestFrameworkConstants.KEY_EVENT_STARTED_AT] as string)
+        const finished = {
+            ...started,
+            [TestFrameworkConstants.KEY_HOOK_RESULT]: 'failed',
+            [TestFrameworkConstants.KEY_EVENT_ENDED_AT]: now.toISOString(),
+            [KEY_HOOK_DURATION]: Math.max(0, now.getTime() - startedAt.getTime()),
+        }
+        instance.updateMultipleEntries({
+            [TestFrameworkConstants.KEY_HOOKS_FINISHED]: new Map([['BEFORE_ALL', [finished]]]),
+        })
     }
 
     /**

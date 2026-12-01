@@ -3235,3 +3235,118 @@ describe('service.after() — skip drain must precede the deferred-finish flush 
         expect(flushPendingTestFinishEvent).toHaveBeenCalledTimes(1)
     })
 })
+
+describe('cucumber worker whose session never reached a scenario', () => {
+    let getInstanceSpy: any
+    let trackedSpy: any
+    let stateSpy: any
+
+    const feature = { name: 'Login', description: '', children: [] }
+
+    const setup = (opts: { scenarioStarted?: boolean, sessionSent?: boolean, trackedSession?: string, liveSession?: string, featureStarted?: boolean } = {}) => {
+        const svc = new BrowserstackService({} as any, [] as any, { user: 'foo', key: 'bar', framework: 'cucumber' } as any)
+        const framework = new WdioCucumberTestFramework(['WebdriverIO-cucumber'], { 'WebdriverIO-cucumber': '9.0.0' }, 'bin-session')
+        framework.onSessionReady(path.resolve(process.cwd(), 'features/login.feature'))
+        if (opts.featureStarted !== false) {
+            framework.onFeatureStart('features/login.feature', feature as any)
+        }
+        if (opts.scenarioStarted) {
+            (framework as any).scenarioStartedInWorker = true
+        }
+        const calls: string[] = []
+        const testHub = {
+            hasSentTestSessionEvent: () => Boolean(opts.sessionSent),
+            sendTestFrameworkEvent: vi.fn(async (_args: any, o: any) => {
+                calls.push(`${o.testFrameworkState}/${o.testHookState}`)
+                return true
+            }),
+            sendTestSessionEvent: vi.fn(async () => {
+                calls.push('session')
+            })
+        }
+        getInstanceSpy = vi.spyOn(BrowserstackCLI, 'getInstance').mockReturnValue({
+            isRunning: () => true,
+            getTestFramework: () => framework,
+            modules: { TestHubModule: testHub }
+        } as any)
+        const autoInstance = { getRef: () => 'ref-1' }
+        trackedSpy = vi.spyOn(AutomationFramework, 'getTrackedInstance').mockReturnValue(autoInstance as any)
+        stateSpy = vi.spyOn(AutomationFramework, 'getState').mockImplementation((_i: any, key: string) =>
+            key === AutomationFrameworkConstants.KEY_FRAMEWORK_SESSION_ID ? (opts.trackedSession ?? 'sess-1') : undefined)
+        ;(svc as any)._browser = { sessionId: opts.liveSession ?? 'sess-1' }
+        return { svc, testHub, calls, autoInstance }
+    }
+
+    afterEach(() => {
+        getInstanceSpy?.mockRestore()
+        trackedSpy?.mockRestore()
+        stateSpy?.mockRestore()
+    })
+
+    it('puts the live session on a failed BEFORE_ALL hook row: start, session, finish', async () => {
+        const { svc, testHub, calls, autoInstance } = setup()
+
+        await (svc as any)._reportPreScenarioSession()
+
+        expect(calls).toEqual(['BEFORE_ALL/PRE', 'session', 'BEFORE_ALL/POST'])
+        const [sessionArgs] = testHub.sendTestSessionEvent.mock.calls[0] as any[]
+        const hookId = sessionArgs.instance.getAllData().get('hook_id')
+        expect(sessionArgs.testUuid).toBe(hookId)
+        expect(sessionArgs.autoInstance).toEqual([autoInstance])
+
+        const data = testHub.sendTestFrameworkEvent.mock.calls[1][0].instance.getAllData()
+        const started = data.get('test_hooks_started').get('BEFORE_ALL')[0]
+        const finished = data.get('test_hooks_finished').get('BEFORE_ALL')[0]
+        expect(started.hook_id).toBe(hookId)
+        expect(started.hook_name).toBe('BEFORE_ALL for Login')
+        expect(started.hook_scope).toBe('Login')
+        expect(finished.hook_id).toBe(hookId)
+        expect(finished.hook_result).toBe('failed')
+        expect(finished.event_ended_at).toBeDefined()
+    })
+
+    it('names the row after the spec file when no feature was parsed', async () => {
+        const { svc, testHub } = setup({ featureStarted: false })
+
+        await (svc as any)._reportPreScenarioSession()
+
+        const data = testHub.sendTestFrameworkEvent.mock.calls[0][0].instance.getAllData()
+        const started = data.get('test_hooks_started').get('BEFORE_ALL')[0]
+        expect(started.hook_name).toBe(`BEFORE_ALL for ${path.join('features', 'login.feature')}`)
+        expect(started.test_file_path).toBe(path.resolve(process.cwd(), 'features/login.feature'))
+    })
+
+    it.each([
+        ['a scenario started', { scenarioStarted: true }],
+        ['a session event was already sent', { sessionSent: true }],
+        ['the tracked session is not the live one', { trackedSession: 'old-sess' }],
+        ['there is no live session', { liveSession: '' }],
+    ])('sends nothing when %s', async (_label, opts) => {
+        const { svc, testHub } = setup(opts as any)
+
+        await (svc as any)._reportPreScenarioSession()
+
+        expect(testHub.sendTestFrameworkEvent).not.toHaveBeenCalled()
+        expect(testHub.sendTestSessionEvent).not.toHaveBeenCalled()
+    })
+
+    it('sends nothing for a non-cucumber framework', async () => {
+        const { svc, testHub } = setup()
+        getInstanceSpy.mockReturnValue({
+            isRunning: () => true,
+            getTestFramework: () => null,
+            modules: { TestHubModule: testHub }
+        } as any)
+
+        await (svc as any)._reportPreScenarioSession()
+
+        expect(testHub.sendTestFrameworkEvent).not.toHaveBeenCalled()
+    })
+
+    it('swallows send failures', async () => {
+        const { svc, testHub } = setup()
+        testHub.sendTestSessionEvent.mockRejectedValue(new Error('grpc down'))
+
+        await expect((svc as any)._reportPreScenarioSession()).resolves.toBeUndefined()
+    })
+})

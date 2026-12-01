@@ -222,6 +222,7 @@ export default class BrowserstackService implements Services.ServiceInstance {
 
         // a root-level mocha `before` runs ahead of the first beforeSuite
         this._setCliSuiteFile(specs?.[0])
+        this._cliCucumberFramework()?.onSessionReady(this._specPath(specs?.[0]))
 
         UploadAttachmentModule.installNoopFallback(this._browser)
 
@@ -586,6 +587,41 @@ export default class BrowserstackService implements Services.ServiceInstance {
         }
     }
 
+    /**
+     * A cucumber worker whose session never reached a scenario sends no TEST/PRE, so the session
+     * is never reported. Put it on a failed BEFORE_ALL hook row while the driver is still live.
+     */
+    private async _reportPreScenarioSession() {
+        try {
+            const framework = this._cliCucumberFramework()
+            const testHubModule = BrowserstackCLI.getInstance().modules.TestHubModule as TestHubModule | undefined
+            if (!framework || !testHubModule || framework.hasStartedScenario() || testHubModule.hasSentTestSessionEvent()) {
+                return
+            }
+            const autoInstance = AutomationFramework.getTrackedInstance() as AutomationFrameworkInstance | undefined
+            const sessionId = autoInstance && AutomationFramework.getState(autoInstance, AutomationFrameworkConstants.KEY_FRAMEWORK_SESSION_ID)
+            if (!sessionId || sessionId !== this._browser?.sessionId) {
+                return
+            }
+            const { instance, hookId } = framework.buildPreScenarioHookInstance()
+            await testHubModule.sendTestFrameworkEvent({ instance }, { testFrameworkState: 'BEFORE_ALL', testHookState: 'PRE' })
+            await testHubModule.sendTestSessionEvent({ instance, autoInstance: [autoInstance], testUuid: hookId })
+            framework.finishPreScenarioHook(instance)
+            await testHubModule.sendTestFrameworkEvent({ instance }, { testFrameworkState: 'BEFORE_ALL', testHookState: 'POST' })
+            BStackLogger.debug(`No scenario ran in this worker; reported session ${sessionId} on BEFORE_ALL hook ${hookId}`)
+        } catch (err) {
+            BStackLogger.debug(`Exception reporting a pre-scenario session: ${util.format(err)}`)
+        }
+    }
+
+    private _specPath(spec?: string): string | undefined {
+        try {
+            return spec?.startsWith('file://') ? fileURLToPath(spec) : spec
+        } catch {
+            return spec
+        }
+    }
+
     @PerformanceTester.Measure(PERFORMANCE_SDK_EVENTS.EVENTS.SDK_HOOK, { hookType: 'beforeTest' })
     async beforeTest (test: Frameworks.Test) {
         this._currentTest = test
@@ -696,6 +732,7 @@ export default class BrowserstackService implements Services.ServiceInstance {
                 } catch (flushErr) {
                     BStackLogger.debug(`Exception flushing deferred test finish in after(): ${util.format(flushErr)}`)
                 }
+                await this._reportPreScenarioSession()
                 await BrowserstackCLI.getInstance().getAutomationFramework()!.trackEvent(AutomationFrameworkState.EXECUTE, HookState.POST, {})
             }
 
