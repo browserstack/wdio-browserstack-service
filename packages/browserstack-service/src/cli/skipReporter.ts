@@ -50,7 +50,7 @@ export function setMochaGrep(mochaOpts?: { grep?: unknown, fgrep?: unknown, inve
     }
 }
 
-function isExcludedByGrep(t: MochaRuntimeTest): boolean {
+export function isExcludedByGrep(t: { fullTitle?: () => string }): boolean {
     if (!mochaGrep || typeof t.fullTitle !== 'function') {
         return false
     }
