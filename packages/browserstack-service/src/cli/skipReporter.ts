@@ -21,7 +21,42 @@ interface MochaRuntimeTest {
     state?: string
     body?: string
     file?: string
+    fullTitle?: () => string
     parent?: { title?: string, parent?: unknown, tests?: unknown[], suites?: unknown[] }
+}
+
+// mocha skips grep-rejected tests silently: their `state` stays undefined exactly like a test
+// dropped by a failed hook, so the suite cascade must exclude them itself
+let mochaGrep: { pattern: RegExp, invert: boolean } | undefined
+
+// mirrors Mocha 10's constructor: `fgrep` (a literal string) is applied after `grep` and wins
+export function setMochaGrep(mochaOpts?: { grep?: unknown, fgrep?: unknown, invert?: unknown }) {
+    mochaGrep = undefined
+    const invert = Boolean(mochaOpts?.invert)
+    const { grep, fgrep } = mochaOpts || {}
+    try {
+        if (typeof fgrep === 'string' && fgrep.length > 0) {
+            mochaGrep = { pattern: new RegExp(fgrep.replace(/[|\\{}()[\]^$+*?.]/g, '\\$&').replace(/-/g, '\\x2d')), invert }
+        } else if (grep instanceof RegExp) {
+            mochaGrep = { pattern: grep, invert }
+        } else if (typeof grep === 'string' && grep.length > 0) {
+            // Mocha.prototype.grep: a `/pattern/flags` string keeps its flags, anything else is the source
+            const arg = grep.match(/^\/(.*)\/([gimy]{0,4})$|.*/) as RegExpMatchArray
+            mochaGrep = { pattern: new RegExp(arg[1] || arg[0], arg[2]), invert }
+        }
+    } catch (err: unknown) {
+        BStackLogger.debug(`Ignoring mocha grep for skip reporting: ${err}`)
+        mochaGrep = undefined
+    }
+}
+
+function isExcludedByGrep(t: MochaRuntimeTest): boolean {
+    if (!mochaGrep || typeof t.fullTitle !== 'function') {
+        return false
+    }
+    mochaGrep.pattern.lastIndex = 0
+    const match = mochaGrep.pattern.test(t.fullTitle())
+    return mochaGrep.invert ? match : !match
 }
 
 // tests that entered the CLI beforeTest lifecycle — those report their own finish
@@ -181,7 +216,7 @@ export async function reportSuiteSkipped(
     failure?: Frameworks.TestResult
 ): Promise<void> {
     for (const t of (suite.tests || []) as MochaRuntimeTest[]) {
-        if (t.state !== undefined) {
+        if (t.state !== undefined || isExcludedByGrep(t)) {
             continue
         }
         const parentTitle = t.parent?.title ?? ''
