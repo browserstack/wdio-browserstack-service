@@ -215,22 +215,8 @@ function truncateToBytes(value: string, maxBytes: number) {
     return new TextDecoder('utf-8', { fatal: false }).decode(buf.subarray(0, maxBytes))
 }
 
-function formatCreatedDay(date = new Date()) {
-    return new Intl.DateTimeFormat('en-GB', {
-        timeZone: 'UTC',
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-        fractionalSecondDigits: 3,
-        hour12: false
-    } as Intl.DateTimeFormatOptions)
-        .formatToParts(date)
-        .map(({ type, value }) => type === 'timeZoneName' ? 'Z' : value)
-        .join('')
-        .replace(',', 'T')
+export function formatCreatedDay(date = new Date()) {
+    return `${date.toISOString().slice(0, 23)}000 UTC`
 }
 
 export function buildDriverInitFailurePayload(details: DriverInitFailureDetails) {
