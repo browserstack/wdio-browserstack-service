@@ -145,7 +145,7 @@ describe('DriverInitFailure', () => {
         expect(payload.event_type).toBe('sdk_events')
         expect(Object.keys(payload.data)).toEqual(['testhub_uuid', 'created_day', 'event_name', 'user_data', 'host_info', 'event_json'])
         expect(payload.data).toMatchObject({ testhub_uuid: 'testhub-uuid-1', event_name: 'DriverInitFailure', user_data: 'user' })
-        expect(payload.data.created_day).toMatch(/^\d{2}\/\d{2}\/\d{4}T \d{2}:\d{2}:\d{2}\.\d{3}$/)
+        expect(payload.data.created_day).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6} UTC$/)
         expect(Object.keys(payload.data.host_info)).toEqual(['hostname', 'platform', 'type', 'version', 'arch'])
         expect(payload.data.event_json).toEqual({
             errorMessage: '[DriverInitError] boom',
@@ -157,6 +157,12 @@ describe('DriverInitFailure', () => {
             platform: 2,
             sdkRunId: 'testhub-uuid-1'
         })
+    })
+
+    it('formats created_day as UTC ISO with microseconds and a UTC suffix', () => {
+        expect(FunnelTestEvent.formatCreatedDay(new Date('2026-12-01T09:41:04.106Z'))).toBe('2026-12-01T09:41:04.106000 UTC')
+        expect(FunnelTestEvent.formatCreatedDay(new Date('2026-03-25T23:59:59.007Z'))).toBe('2026-03-25T23:59:59.007000 UTC')
+        expect(FunnelTestEvent.formatCreatedDay(new Date('2026-12-01T23:30:00.000-05:00'))).toBe('2026-12-02T04:30:00.000000 UTC')
     })
 
     it('sends null testhub_uuid when the build uuid is not known', () => {
