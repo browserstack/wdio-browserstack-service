@@ -31,6 +31,7 @@ import { shouldProcessEventForTesthub } from './testHub/utils.js'
 import PerformanceTester from './instrumentation/performance/performance-tester.js'
 import * as PERFORMANCE_SDK_EVENTS from './instrumentation/performance/constants.js'
 import { EVENTS } from './instrumentation/performance/constants.js'
+import { sendDriverInitFailure } from './instrumentation/funnelInstrumentation.js'
 import { BrowserstackCLI } from './cli/index.js'
 import { TestFrameworkState } from './cli/states/testFrameworkState.js'
 import { HookState } from './cli/states/hookState.js'
@@ -75,6 +76,9 @@ export default class BrowserstackService implements Services.ServiceInstance {
     private _percyCaptureMode: string | undefined = undefined
     private _percyHandler?: PercyHandler
     private _turboScale
+    private _sessionInitAttempted: boolean = false
+    private _sessionCreated: boolean = false
+    private _driverInitFailureReported: boolean = false
 
     constructor (
         options: BrowserstackConfig & Options.Testrunner,
@@ -128,6 +132,7 @@ export default class BrowserstackService implements Services.ServiceInstance {
 
     @PerformanceTester.Measure(PERFORMANCE_SDK_EVENTS.EVENTS.SDK_HOOK, { hookType: 'beforeSession' })
     async beforeSession (config: Omit<Options.Testrunner, 'capabilities'>, capabilities: WebdriverIO.Capabilities) {
+        this._sessionInitAttempted = true
         PerformanceTester.start(PERFORMANCE_SDK_EVENTS.DRIVER_EVENT.INIT)
 
         // if no user and key is specified even though a browserstack service was
@@ -189,6 +194,7 @@ export default class BrowserstackService implements Services.ServiceInstance {
 
     @PerformanceTester.Measure(PERFORMANCE_SDK_EVENTS.EVENTS.SDK_HOOK, { hookType: 'before' })
     async before(caps: Capabilities.RemoteCapability, specs: string[], browser: WebdriverIO.Browser) {
+        this._sessionCreated = true
         // End device allocation tracking - remote session is now created and browser object is available
         PerformanceTester.end(PERFORMANCE_SDK_EVENTS.EVENTS.SDK_DEVICE_ALLOCATION, true, 'Device allocated and session created')
         BStackLogger.debug('Device allocation tracking ended - remote session created successfully')
@@ -542,6 +548,10 @@ export default class BrowserstackService implements Services.ServiceInstance {
     }
 
     async after (result: number) {
+        // wdio calls `after` without `before` only when the worker could not create its session
+        if (this._sessionInitAttempted && !this._sessionCreated) {
+            await this._reportDriverInitFailure()
+        }
         PerformanceTester.start(PERFORMANCE_SDK_EVENTS.HOOK_EVENTS.AFTER)
         PerformanceTester.start(PERFORMANCE_SDK_EVENTS.DRIVER_EVENT.QUIT)
 
@@ -914,6 +924,24 @@ export default class BrowserstackService implements Services.ServiceInstance {
     async afterStep (step: Frameworks.PickleStep, scenario: Pickle, result: Frameworks.PickleResult) {
         await this._insightsHandler?.afterStep(step, scenario, result)
         this._cliCucumberFramework()?.onStepEnd(step, result)
+    }
+
+    async _reportDriverInitFailure() {
+        if (this._driverInitFailureReported) {
+            return
+        }
+        this._driverInitFailureReported = true
+        try {
+            const { hostname, connectionRetryTimeout, connectionRetryCount } = this._config
+            await sendDriverInitFailure({
+                userName: this._config.user,
+                accessKey: this._config.key,
+                framework: this._config.framework,
+                errorMessage: `WebdriverIO session could not be created (hostname=${hostname}, connectionRetryTimeout=${connectionRetryTimeout}ms, connectionRetryCount=${connectionRetryCount})`
+            })
+        } catch (err) {
+            BStackLogger.debug(`Exception reporting driver init failure: ${util.format(err)}`)
+        }
     }
 
     @PerformanceTester.Measure(PERFORMANCE_SDK_EVENTS.EVENTS.SDK_HOOK, { hookType: 'onReload' })

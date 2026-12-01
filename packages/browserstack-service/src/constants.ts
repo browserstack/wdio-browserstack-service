@@ -84,6 +84,13 @@ export const FUNNEL_INSTRUMENTATION_URL = 'https://api.browserstack.com/sdk/v1/e
 
 export const EDS_URL = 'https://eds.browserstack.com'
 
+export const DRIVER_INIT_FAILURE_EVENT = 'DriverInitFailure'
+export const DRIVER_INIT_FAILURE_EVENT_TAG = 'sdk:driver:init:failure'
+export const MAX_DRIVER_INIT_ERROR_BYTES = 8000
+export const DRIVER_INIT_FAILURE_SEND_TIMEOUT_MS = 5000
+export const DRIVER_INIT_FAILURE_MAX_ATTEMPTS = 4
+export const DRIVER_INIT_FAILURE_RETRY_BASE_MS = 500
+
 // Env variables - Define all the env variable constants over here
 
 // To store the JWT token returned the session launch
