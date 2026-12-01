@@ -2,6 +2,7 @@ import fsPromises from 'node:fs/promises'
 import fs from 'node:fs'
 import { describe, expect, it, vi, afterEach, beforeEach } from 'vitest'
 import { performance } from 'node:perf_hooks'
+import got from 'got'
 import * as bstackLogger from '../src/bstackLogger.js'
 
 import PerformanceTester from '../src/instrumentation/performance/performance-tester.js'
@@ -211,6 +212,25 @@ describe('PerformanceTester', function () {
                 },
                 expect.any(Array)
             )
+        })
+    })
+    describe('uploadEventsData', () => {
+        afterEach(() => {
+            vi.useRealTimers()
+            vi.restoreAllMocks()
+        })
+
+        it('sends created_day as UTC ISO with microseconds and a UTC suffix', async () => {
+            vi.useFakeTimers({ now: new Date('2026-12-01T09:41:04.106Z'), toFake: ['Date'] })
+            ;(fsPromises as any).access = vi.fn().mockRejectedValue(new Error('missing'))
+            const postMock = vi.spyOn(got, 'post').mockResolvedValue({ body: '{}' } as any)
+
+            await PerformanceTester.uploadEventsData()
+
+            expect(postMock).toHaveBeenCalledTimes(1)
+            const { json } = postMock.mock.calls[0][1] as any
+            expect(json.data.event_name).toBe('SDKFeaturePerformance')
+            expect(json.data.created_day).toBe('2026-12-01T09:41:04.106000 UTC')
         })
     })
 })
