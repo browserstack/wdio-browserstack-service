@@ -1,4 +1,5 @@
 import path from 'node:path'
+import { createRequire } from 'node:module'
 
 import type { Frameworks } from '@wdio/types'
 
@@ -27,26 +28,65 @@ interface MochaRuntimeTest {
 
 // mocha skips grep-rejected tests silently: their `state` stays undefined exactly like a test
 // dropped by a failed hook, so the suite cascade must exclude them itself
-let mochaGrep: { pattern: RegExp, invert: boolean } | undefined
+let mochaGrep: { matches: (title: string) => boolean, invert: boolean } | undefined
 
-// mirrors Mocha 10's constructor: `fgrep` (a literal string) is applied after `grep` and wins
+interface MochaGrepTarget {
+    options: { grep?: unknown }
+    grep: (re: string) => unknown
+}
+
+// mocha is a dependency of the project's @wdio/mocha-framework, not of this service
+function loadMochaPrototype(): MochaGrepTarget | undefined {
+    for (const base of [path.join(process.cwd(), 'package.json'), import.meta.url]) {
+        try {
+            const Mocha = createRequire(base)('mocha') as { prototype?: MochaGrepTarget }
+            if (typeof Mocha?.prototype?.grep === 'function') {
+                return Mocha.prototype
+            }
+        } catch {
+            // not resolvable from this location
+        }
+    }
+    return undefined
+}
+
+// the project's own Mocha builds the pattern, so it matches what the runner applies
+function compileWithMocha(grep: string): RegExp | undefined {
+    const proto = loadMochaPrototype()
+    if (!proto) {
+        return undefined
+    }
+    const target = Object.create(proto) as MochaGrepTarget
+    target.options = {}
+    target.grep(grep)
+    return target.options.grep instanceof RegExp ? target.options.grep : undefined
+}
+
+function regexMatcher(pattern: RegExp) {
+    return (title: string) => {
+        pattern.lastIndex = 0
+        return pattern.test(title)
+    }
+}
+
+// mirrors Mocha's constructor: `fgrep` (a literal substring) is applied after `grep` and wins
 export function setMochaGrep(mochaOpts?: { grep?: unknown, fgrep?: unknown, invert?: unknown }) {
     mochaGrep = undefined
     const invert = Boolean(mochaOpts?.invert)
     const { grep, fgrep } = mochaOpts || {}
-    try {
-        if (typeof fgrep === 'string' && fgrep.length > 0) {
-            mochaGrep = { pattern: new RegExp(fgrep.replace(/[|\\{}()[\]^$+*?.]/g, '\\$&').replace(/-/g, '\\x2d')), invert }
-        } else if (grep instanceof RegExp) {
-            mochaGrep = { pattern: grep, invert }
-        } else if (typeof grep === 'string' && grep.length > 0) {
-            // Mocha.prototype.grep: a `/pattern/flags` string keeps its flags, anything else is the source
-            const arg = grep.match(/^\/(.*)\/([gimy]{0,4})$|.*/) as RegExpMatchArray
-            mochaGrep = { pattern: new RegExp(arg[1] || arg[0], arg[2]), invert }
+    if (typeof fgrep === 'string' && fgrep.length > 0) {
+        mochaGrep = { matches: (title) => title.includes(fgrep), invert }
+    } else if (grep instanceof RegExp) {
+        mochaGrep = { matches: regexMatcher(grep), invert }
+    } else if (typeof grep === 'string' && grep.length > 0) {
+        try {
+            const pattern = compileWithMocha(grep)
+            if (pattern) {
+                mochaGrep = { matches: regexMatcher(pattern), invert }
+            }
+        } catch (err: unknown) {
+            BStackLogger.debug(`Ignoring mocha grep for skip reporting: ${err}`)
         }
-    } catch (err: unknown) {
-        BStackLogger.debug(`Ignoring mocha grep for skip reporting: ${err}`)
-        mochaGrep = undefined
     }
 }
 
@@ -54,8 +94,7 @@ export function isExcludedByGrep(t: { fullTitle?: () => string }): boolean {
     if (!mochaGrep || typeof t.fullTitle !== 'function') {
         return false
     }
-    mochaGrep.pattern.lastIndex = 0
-    const match = mochaGrep.pattern.test(t.fullTitle())
+    const match = mochaGrep.matches(t.fullTitle())
     return mochaGrep.invert ? match : !match
 }
 
