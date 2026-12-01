@@ -35,9 +35,21 @@ interface MochaGrepTarget {
     grep: (re: string) => unknown
 }
 
-// mocha is a dependency of the project's @wdio/mocha-framework, not of this service
+// mocha is a dependency of the project's @wdio/mocha-framework, not of this service; resolving
+// from there finds the runner's Mocha even when it is not hoisted to the project root (pnpm)
+function mochaResolutionBases(): string[] {
+    const projectBase = path.join(process.cwd(), 'package.json')
+    const bases = [projectBase, import.meta.url]
+    try {
+        bases.unshift(createRequire(projectBase).resolve('@wdio/mocha-framework/package.json'))
+    } catch {
+        // not resolvable from the project root
+    }
+    return bases
+}
+
 function loadMochaPrototype(): MochaGrepTarget | undefined {
-    for (const base of [path.join(process.cwd(), 'package.json'), import.meta.url]) {
+    for (const base of mochaResolutionBases()) {
         try {
             const Mocha = createRequire(base)('mocha') as { prototype?: MochaGrepTarget }
             if (typeof Mocha?.prototype?.grep === 'function') {
@@ -83,6 +95,8 @@ export function setMochaGrep(mochaOpts?: { grep?: unknown, fgrep?: unknown, inve
             const pattern = compileWithMocha(grep)
             if (pattern) {
                 mochaGrep = { matches: regexMatcher(pattern), invert }
+            } else {
+                BStackLogger.debug('Ignoring mocha grep for skip reporting: mocha could not be resolved to compile it')
             }
         } catch (err: unknown) {
             BStackLogger.debug(`Ignoring mocha grep for skip reporting: ${err}`)
