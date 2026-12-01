@@ -3235,3 +3235,79 @@ describe('service.after() — skip drain must precede the deferred-finish flush 
         expect(flushPendingTestFinishEvent).toHaveBeenCalledTimes(1)
     })
 })
+
+describe('DriverInitFailure when the worker cannot create its session', () => {
+    const realAfter = BrowserstackService.prototype.after
+    const edsCalls = () => vi.mocked(fetch).mock.calls
+        .filter(([url]) => String(url).endsWith('/send_sdk_events'))
+        .map(([, init]) => JSON.parse((init as RequestInit).body as string))
+    const makeService = () => new BrowserstackService(
+        { testObservability: false } as never,
+        [] as never,
+        { user: 'foo', key: 'bar', framework: 'jasmine', hostname: 'hub.browserstack.com', connectionRetryTimeout: 1500, connectionRetryCount: 0 } as never
+    )
+
+    beforeEach(() => {
+        vi.useRealTimers()
+        process.env.BROWSERSTACK_TESTHUB_UUID = 'testhub-uuid-1'
+        process.env.WDIO_WORKER_ID = '1-0'
+    })
+
+    afterEach(() => {
+        delete process.env.BROWSERSTACK_TESTHUB_UUID
+        delete process.env.WDIO_WORKER_ID
+        vi.useFakeTimers().setSystemTime(new Date('2020-01-01'))
+    })
+
+    it('sends exactly one DriverInitFailure when after() runs without before()', async () => {
+        const svc = makeService()
+        await svc.beforeSession({ user: 'foo', key: 'bar' } as never, {} as never)
+        await realAfter.call(svc, 1)
+        await realAfter.call(svc, 1)
+
+        const events = edsCalls()
+        expect(events).toHaveLength(1)
+        expect(events[0].event_type).toBe('sdk_events')
+        expect(events[0].data).toMatchObject({
+            testhub_uuid: 'testhub-uuid-1',
+            event_name: 'DriverInitFailure',
+            user_data: 'foo'
+        })
+        expect(events[0].data.event_json).toMatchObject({
+            framework: 'WebdriverIO-jasmine',
+            driverType: 'webdriverio',
+            event: 'sdk:driver:init:failure',
+            worker: '1-0',
+            platform: 1,
+            sdkRunId: 'testhub-uuid-1'
+        })
+        expect(events[0].data.event_json.errorMessage).toContain('[DriverInitError] WebdriverIO session could not be created')
+        expect(events[0].data.event_json.errorMessage).toContain('connectionRetryTimeout=1500ms')
+    })
+
+    it('sends nothing when the session was created', async () => {
+        const svc = makeService()
+        await svc.beforeSession({ user: 'foo', key: 'bar' } as never, {} as never)
+        await svc.before({} as never, [], browser as WebdriverIO.Browser)
+        await realAfter.call(svc, 0)
+
+        expect(edsCalls()).toHaveLength(0)
+    })
+
+    it('sends nothing when no session was attempted', async () => {
+        await realAfter.call(makeService(), 1)
+
+        expect(edsCalls()).toHaveLength(0)
+    })
+
+    it('does not fail after() when the event cannot be sent', async () => {
+        const svc = makeService()
+        await svc.beforeSession({ user: 'foo', key: 'bar' } as never, {} as never)
+        vi.mocked(fetch).mockImplementation((url) => String(url).endsWith('/send_sdk_events')
+            ? Promise.reject(new Error('network down'))
+            : Promise.resolve(Response.json({})))
+
+        await expect(realAfter.call(svc, 1)).resolves.not.toThrow()
+        expect(edsCalls()).toHaveLength(1)
+    })
+})

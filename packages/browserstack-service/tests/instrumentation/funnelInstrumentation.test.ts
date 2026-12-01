@@ -125,3 +125,108 @@ describe('funnelInstrumentation', () => {
         }))
     })
 })
+
+describe('DriverInitFailure', () => {
+    beforeEach(() => {
+        process.env.BROWSERSTACK_TESTHUB_UUID = 'testhub-uuid-1'
+        process.env.WDIO_WORKER_ID = '2-1'
+        vi.mocked(fetch).mockReturnValue(Promise.resolve(Response.json({})))
+    })
+
+    afterEach(() => {
+        delete process.env.BROWSERSTACK_TESTHUB_UUID
+        delete process.env.WDIO_WORKER_ID
+        vi.mocked(fetch).mockReset()
+    })
+
+    it('builds the sdk_events payload keyed by the TestHub build uuid', () => {
+        const payload = FunnelTestEvent.buildDriverInitFailurePayload({ userName: 'user', accessKey: 'key', framework: 'mocha', errorMessage: 'boom' })
+
+        expect(payload.event_type).toBe('sdk_events')
+        expect(Object.keys(payload.data)).toEqual(['testhub_uuid', 'created_day', 'event_name', 'user_data', 'host_info', 'event_json'])
+        expect(payload.data).toMatchObject({ testhub_uuid: 'testhub-uuid-1', event_name: 'DriverInitFailure', user_data: 'user' })
+        expect(payload.data.created_day).toMatch(/^\d{2}\/\d{2}\/\d{4}T \d{2}:\d{2}:\d{2}\.\d{3}$/)
+        expect(Object.keys(payload.data.host_info)).toEqual(['hostname', 'platform', 'type', 'version', 'arch'])
+        expect(payload.data.event_json).toEqual({
+            errorMessage: '[DriverInitError] boom',
+            framework: 'WebdriverIO-mocha',
+            driverType: 'webdriverio',
+            event: 'sdk:driver:init:failure',
+            timestamp: expect.any(Number),
+            worker: '2-1',
+            platform: 2,
+            sdkRunId: 'testhub-uuid-1'
+        })
+    })
+
+    it('sends null testhub_uuid when the build uuid is not known', () => {
+        delete process.env.BROWSERSTACK_TESTHUB_UUID
+        const payload = FunnelTestEvent.buildDriverInitFailurePayload({ errorMessage: 'boom' })
+
+        expect(payload.data.testhub_uuid).toBeNull()
+        expect(payload.data.event_json.framework).toBe('unknown')
+    })
+
+    it('caps the error message at 8000 bytes', () => {
+        const payload = FunnelTestEvent.buildDriverInitFailurePayload({ errorMessage: 'é'.repeat(10000) })
+
+        expect(Buffer.byteLength(payload.data.event_json.errorMessage, 'utf8')).toBeLessThanOrEqual(8000)
+    })
+
+    it('posts to the EDS send_sdk_events endpoint with basic auth', async () => {
+        await FunnelTestEvent.sendDriverInitFailure({ userName: 'user', accessKey: 'key', framework: 'mocha', errorMessage: 'boom' })
+
+        expect(fetch).toHaveBeenCalledTimes(1)
+        const [url, init] = vi.mocked(fetch).mock.calls[0]
+        expect(url).toBe('https://eds.browserstack.com/send_sdk_events')
+        expect(init).toMatchObject({
+            method: 'POST',
+            headers: { 'content-type': 'application/json', Authorization: `Basic ${Buffer.from('user:key').toString('base64')}` }
+        })
+        expect(JSON.parse(init!.body as string).data.event_name).toBe('DriverInitFailure')
+    })
+
+    it('sends nothing without credentials', async () => {
+        await FunnelTestEvent.sendDriverInitFailure({ framework: 'mocha', errorMessage: 'boom' })
+
+        expect(fetch).not.toHaveBeenCalled()
+    })
+
+    it('resends only while EDS sheds the request with 429/503', async () => {
+        vi.useFakeTimers()
+        vi.mocked(fetch)
+            .mockReturnValueOnce(Promise.resolve(new Response('', { status: 503 })))
+            .mockReturnValueOnce(Promise.resolve(new Response('', { status: 429 })))
+            .mockReturnValueOnce(Promise.resolve(Response.json({})))
+        const sending = FunnelTestEvent.sendDriverInitFailure({ userName: 'user', accessKey: 'key', errorMessage: 'boom' })
+        await vi.runAllTimersAsync()
+        await sending
+        vi.useRealTimers()
+
+        expect(fetch).toHaveBeenCalledTimes(3)
+    })
+
+    it('gives up after four attempts', async () => {
+        vi.useFakeTimers()
+        vi.mocked(fetch).mockImplementation(() => Promise.resolve(new Response('', { status: 503 })))
+        const sending = FunnelTestEvent.sendDriverInitFailure({ userName: 'user', accessKey: 'key', errorMessage: 'boom' })
+        await vi.runAllTimersAsync()
+        await sending
+        vi.useRealTimers()
+
+        expect(fetch).toHaveBeenCalledTimes(4)
+    })
+
+    it('does not resend a request that may have landed', async () => {
+        vi.mocked(fetch).mockReturnValueOnce(Promise.resolve(new Response('', { status: 500 })))
+        await FunnelTestEvent.sendDriverInitFailure({ userName: 'user', accessKey: 'key', errorMessage: 'boom' })
+
+        expect(fetch).toHaveBeenCalledTimes(1)
+    })
+
+    it('never throws when the request fails', async () => {
+        vi.mocked(fetch).mockReturnValue(Promise.reject(new Error('network down')))
+
+        await expect(FunnelTestEvent.sendDriverInitFailure({ userName: 'user', accessKey: 'key', errorMessage: 'boom' })).resolves.toBeUndefined()
+    })
+})
