@@ -287,6 +287,60 @@ describe('DriverInitFailure', () => {
         expect(payload.data.event_json.errorMessage).toBe(`[DriverInitError] ${errorMessage}`)
     })
 
+    const scrubbed = (errorMessage: string, userName = 'jane_doe1', accessKey = 'placeholder-secret') =>
+        FunnelTestEvent.buildDriverInitFailurePayload({ userName, accessKey, errorMessage }).data.event_json.errorMessage
+
+    it('scrubs a 100KB run of scheme characters in linear time', () => {
+        const errorMessage = 'a1+.-'.repeat(20000)
+        const start = performance.now()
+        const message = scrubbed(errorMessage)
+        const elapsed = performance.now() - start
+
+        expect(elapsed).toBeLessThan(200)
+        expect(Buffer.byteLength(message, 'utf8')).toBeLessThanOrEqual(8000)
+    })
+
+    it('masks Basic and Bearer credentials', () => {
+        expect(scrubbed('header Authorization: Basic dXNlcjpwYXNzd29yZA== rejected'))
+            .toBe('[DriverInitError] header Authorization: Basic *** rejected')
+        expect(scrubbed('header Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.e30.sig rejected'))
+            .toBe('[DriverInitError] header Authorization: Bearer *** rejected')
+    })
+
+    it('masks the base64 of userName:accessKey wherever it appears', () => {
+        const encoded = Buffer.from('jane_doe1:placeholder-secret').toString('base64')
+        expect(scrubbed(`auth blob ${encoded} rejected`)).toBe('[DriverInitError] auth blob *** rejected')
+    })
+
+    it('masks the URL-encoded access key', () => {
+        const accessKey = 'p@ss/k+y=1'
+        expect(scrubbed(`GET /status?k=${encodeURIComponent(accessKey)} and raw ${accessKey}`, 'jane_doe1', accessKey))
+            .toBe('[DriverInitError] GET /status?k=*** and raw ***')
+    })
+
+    it.each([
+        ['access_key=abc123', 'access_key=***'],
+        ['accessKey=abc123', 'accessKey=***'],
+        ['key=abc123', 'key=***'],
+        ['token=abc123', 'token=***'],
+        ['password=abc123', 'password=***'],
+        ['"accessKey":"abc123"', '"accessKey":"***"'],
+        ['password = \'abc123\'', 'password = \'***\'']
+    ])('masks the value of %s', (input, expected) => {
+        expect(scrubbed(`https://api.example.com/app?x=1&${input}&y=2`))
+            .toBe(`[DriverInitError] https://api.example.com/app?x=1&${expected}&y=2`)
+    })
+
+    it('does not alter hostnames for a short userName', () => {
+        expect(scrubbed('Could not reach hub.browserstack.com for ab', 'ab'))
+            .toBe('[DriverInitError] Could not reach hub.browserstack.com for ab')
+    })
+
+    it('masks a userName only as a whole token', () => {
+        expect(scrubbed('user jane rejected; janet, jane_x and xjane kept', 'jane'))
+            .toBe('[DriverInitError] user *** rejected; janet, jane_x and xjane kept')
+    })
+
     it('logs only the error message when the send throws', async () => {
         const debug = vi.spyOn(BStackLogger, 'debug').mockImplementation(() => {})
         const error = Object.assign(new Error('socket hang up'), { options: { headers: { authorization: 'Basic c2VjcmV0' } } })
