@@ -215,14 +215,16 @@ describe('PerformanceTester', function () {
         })
     })
     describe('uploadEventsData', () => {
+        const originalAccess = fsPromises.access
         afterEach(() => {
+            fsPromises.access = originalAccess
             vi.useRealTimers()
             vi.restoreAllMocks()
         })
 
         it('sends created_day as UTC ISO with microseconds and a UTC suffix', async () => {
             vi.useFakeTimers({ now: new Date('2026-12-01T09:41:04.106Z'), toFake: ['Date'] })
-            ;(fsPromises as any).access = vi.fn().mockRejectedValue(new Error('missing'))
+            fsPromises.access = vi.fn().mockRejectedValue(new Error('missing'))
             const postMock = vi.spyOn(got, 'post').mockResolvedValue({ body: '{}' } as any)
 
             await PerformanceTester.uploadEventsData()

@@ -238,6 +238,65 @@ describe('DriverInitFailure', () => {
         expect(Buffer.byteLength(payload.data.event_json.errorMessage, 'utf8')).toBeLessThanOrEqual(8000)
     })
 
+    it.each([
+        ['3-byte', 0, '€'],
+        ['3-byte', 1, '€'],
+        ['3-byte', 2, '€'],
+        ['4-byte', 0, '😀'],
+        ['4-byte', 1, '😀'],
+        ['4-byte', 2, '😀'],
+        ['4-byte', 3, '😀']
+    ])('cuts a %s character after %i leading bytes back to a whole code point within 8000 bytes', (_width, pad, char) => {
+        const payload = FunnelTestEvent.buildDriverInitFailurePayload({ errorMessage: 'a'.repeat(pad) + char.repeat(5000) })
+        const message = payload.data.event_json.errorMessage
+
+        expect(Buffer.byteLength(message, 'utf8')).toBeLessThanOrEqual(8000)
+        expect(Buffer.byteLength(message, 'utf8')).toBeGreaterThan(8000 - Buffer.byteLength(char, 'utf8'))
+        expect(message).not.toContain('\uFFFD')
+        expect(message.endsWith(char)).toBe(true)
+    })
+
+    it('keeps credentials out of the request body and the debug log', async () => {
+        const debug = vi.spyOn(BStackLogger, 'debug').mockImplementation(() => {})
+        await FunnelTestEvent.sendDriverInitFailure({
+            userName: 'jane_doe1',
+            accessKey: 'placeholder-secret',
+            framework: 'mocha',
+            errorMessage: 'Failed to create session at https://jane_doe1:placeholder-secret@hub.example.com/wd/hub; rejected placeholder-secret for jane_doe1, proxy http://u:p@proxy.local:8080'
+        })
+
+        const json = (vi.mocked(got.post).mock.calls[0] as unknown as [string, any])[1].json
+        const body = JSON.stringify(json)
+        const logged = debug.mock.calls.map(([line]) => String(line)).join('\n')
+        for (const text of [body, logged]) {
+            expect(text).not.toContain('placeholder-secret')
+            expect(text).not.toContain('u:p@')
+        }
+        expect(JSON.stringify(json.data.event_json)).not.toContain('jane_doe1')
+        expect(logged).not.toContain('jane_doe1')
+        expect(json.data.event_json.errorMessage).toBe(
+            '[DriverInitError] Failed to create session at https://***@hub.example.com/wd/hub; rejected *** for ***, proxy http://***@proxy.local:8080'
+        )
+        debug.mockRestore()
+    })
+
+    it('leaves a message without credentials unchanged', () => {
+        const errorMessage = 'Failed to create a session on hub-cloud.browserstack.com after 3 retries (connectionRetryTimeout 1500ms): fetch failed'
+        const payload = FunnelTestEvent.buildDriverInitFailurePayload({ userName: 'user', accessKey: 'key', errorMessage })
+
+        expect(payload.data.event_json.errorMessage).toBe(`[DriverInitError] ${errorMessage}`)
+    })
+
+    it('logs only the error message when the send throws', async () => {
+        const debug = vi.spyOn(BStackLogger, 'debug').mockImplementation(() => {})
+        const error = Object.assign(new Error('socket hang up'), { options: { headers: { authorization: 'Basic c2VjcmV0' } } })
+        vi.mocked(got.post).mockRejectedValueOnce(error)
+        await FunnelTestEvent.sendDriverInitFailure({ userName: 'user', accessKey: 'key', errorMessage: 'boom' })
+
+        expect(debug).toHaveBeenLastCalledWith('Failed to send EDS event DriverInitFailure: socket hang up')
+        debug.mockRestore()
+    })
+
     it('posts to the EDS send_sdk_events endpoint with basic auth and no got retries', async () => {
         await FunnelTestEvent.sendDriverInitFailure({ userName: 'user', accessKey: 'key', framework: 'mocha', errorMessage: 'boom' })
 
