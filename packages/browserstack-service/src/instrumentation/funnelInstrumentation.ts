@@ -230,12 +230,32 @@ function truncateToBytes(value: string, maxBytes: number) {
     return buf.subarray(0, end).toString('utf8')
 }
 
-function scrubCredentials(message: string, secrets: Array<string | undefined>) {
-    let scrubbed = message.replace(/([a-z][a-z\d+.-]*:\/\/)[^\s/?#@]+@/gi, '$1***@')
-    for (const secret of secrets) {
-        if (secret) {
-            scrubbed = scrubbed.split(secret).join('***')
+const SCRUB_INPUT_MAX_BYTES = MAX_DRIVER_INIT_ERROR_BYTES * 4
+const MIN_MASKED_USERNAME_LENGTH = 4
+
+function escapeRegExp(value: string) {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function scrubCredentials(message: string, userName?: string, accessKey?: string) {
+    let scrubbed = message
+    const literals = new Set<string>()
+    if (accessKey) {
+        literals.add(accessKey)
+        literals.add(encodeURIComponent(accessKey))
+        if (userName) {
+            literals.add(Buffer.from(`${userName}:${accessKey}`).toString('base64'))
         }
+    }
+    for (const literal of [...literals].sort((a, b) => b.length - a.length)) {
+        scrubbed = scrubbed.split(literal).join('***')
+    }
+    scrubbed = scrubbed
+        .replace(/:\/\/[^\s/?#@]+@/g, '://***@')
+        .replace(/\b(Basic|Bearer)\s+[A-Za-z0-9._~+/=-]{8,}/g, '$1 ***')
+        .replace(/\b(access_?key|key|token|password)(\s*=\s*["']?|["']\s*:\s*["']?)[^\s&"',;]+/gi, '$1$2***')
+    if (userName && userName.length >= MIN_MASKED_USERNAME_LENGTH) {
+        scrubbed = scrubbed.replace(new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(userName)}(?![A-Za-z0-9_])`, 'g'), '***')
     }
     return scrubbed
 }
@@ -259,7 +279,7 @@ export function buildDriverInitFailurePayload(details: DriverInitFailureDetails)
                 arch: os.arch()
             },
             event_json: {
-                errorMessage: truncateToBytes(`[DriverInitError] ${scrubCredentials(details.errorMessage, [details.accessKey, details.userName])}`, MAX_DRIVER_INIT_ERROR_BYTES),
+                errorMessage: truncateToBytes(`[DriverInitError] ${scrubCredentials(truncateToBytes(details.errorMessage, SCRUB_INPUT_MAX_BYTES), details.userName, details.accessKey)}`, MAX_DRIVER_INIT_ERROR_BYTES),
                 framework: details.framework ? WDIO_NAMING_PREFIX + details.framework : 'unknown',
                 driverType: 'webdriverio',
                 event: DRIVER_INIT_FAILURE_EVENT_TAG,
