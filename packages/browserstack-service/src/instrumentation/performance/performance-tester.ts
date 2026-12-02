@@ -13,6 +13,7 @@ import { PERF_MEASUREMENT_ENV } from '../../constants.js'
 import APIUtils from '../../cli/apiUtils.js'
 import { CLIUtils } from '../../cli/cliUtils.js'
 import { EVENTS } from './constants.js'
+import { formatCreatedDay } from '../createdDay.js'
 import fetchWrap from '../../fetchWrapper.js'
 import type { CsvWriter } from 'csv-writer/src/lib/csv-writer.js'
 import type { ObjectMap } from 'csv-writer/src/lib/lang/object.js'
@@ -405,7 +406,7 @@ export default class PerformanceTester {
                 })
             }
             measures = ensureEpochTimes(measures)
-            const formattedDate = `${new Date().toISOString().slice(0, 23)}000 UTC`
+            const formattedDate = formatCreatedDay()
 
             this.end(EVENTS.SDK_KEY_METRICS_PREPARATION, true)
             const payload = {
