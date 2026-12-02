@@ -976,6 +976,13 @@ export default class BrowserstackService implements Services.ServiceInstance {
             BStackLogger.info(`Update (reloaded) multiremote job for browser "${browserName}" and sessionId ${oldSessionId}, ${sessionStatus}`)
         }
 
+        if (BrowserstackCLI.getInstance().isRunning()) {
+            const instance = AutomationFramework.getTrackedInstance() as AutomationFrameworkInstance
+            if (instance) {
+                AutomationFramework.setState(instance, AutomationFrameworkConstants.KEY_FRAMEWORK_SESSION_ID, newSessionId)
+            }
+        }
+
         if (setSessionStatus) {
             await this._update(oldSessionId, {
                 status: sessionStatus,
