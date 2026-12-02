@@ -1,5 +1,12 @@
 # @wdio/browserstack-service
 
+## 8.56.3
+
+### Patch Changes
+
+- c8e274a: - Fixed tests that run after `browser.reloadSession()` being reported against the previous browser session in Test Reporting & Analytics.
+- 3f7a7da: Refresh the framework session id on `reloadSession()` so tests that run after a reload are reported against the new session instead of the first one.
+
 ## 8.56.2
 
 ### Patch Changes
