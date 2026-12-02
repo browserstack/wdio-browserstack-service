@@ -14,7 +14,8 @@ import {
     MAX_DRIVER_INIT_ERROR_BYTES,
     DRIVER_INIT_FAILURE_SEND_TIMEOUT_MS,
     DRIVER_INIT_FAILURE_MAX_ATTEMPTS,
-    DRIVER_INIT_FAILURE_RETRY_BASE_MS
+    DRIVER_INIT_FAILURE_RETRY_BASE_MS,
+    DRIVER_INIT_FAILURE_DEADLINE_MS
 } from '../constants.js'
 import { getDataFromWorkers } from '../data-store.js'
 import { getProductMap } from '../testHub/utils.js'
@@ -24,6 +25,7 @@ import TestOpsConfig from '../testOps/testOpsConfig.js'
 import APIUtils from '../cli/apiUtils.js'
 import PerformanceTester from './performance/performance-tester.js'
 import { EVENTS } from './performance/constants.js'
+import { formatCreatedDay } from './createdDay.js'
 
 async function fireFunnelTestEvent(eventType: string, config: BrowserStackConfig, isCLIEnabled = false) {
     if (!config.userName || !config.accessKey) {
@@ -224,10 +226,6 @@ function truncateToBytes(value: string, maxBytes: number) {
     return new TextDecoder('utf-8', { fatal: false }).decode(buf.subarray(0, maxBytes))
 }
 
-export function formatCreatedDay(date = new Date()) {
-    return `${date.toISOString().slice(0, 23)}000 UTC`
-}
-
 export function buildDriverInitFailurePayload(details: DriverInitFailureDetails) {
     const testhubUuid = process.env[BROWSERSTACK_TESTHUB_UUID] || null
     const workerId = process.env.WDIO_WORKER_ID
@@ -260,9 +258,9 @@ export function buildDriverInitFailurePayload(details: DriverInitFailureDetails)
     }
 }
 
-async function postDriverInitFailure(body: string, encodedAuth: string) {
+async function postDriverInitFailure(body: string, encodedAuth: string, timeoutMs: number) {
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), DRIVER_INIT_FAILURE_SEND_TIMEOUT_MS)
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
     timer.unref?.()
     try {
         return await _fetch(`${APIUtils.EDS_URL}/send_sdk_events`, {
@@ -291,18 +289,29 @@ export async function sendDriverInitFailure(details: DriverInitFailureDetails): 
 
         // workers whose sessions fail together post at the same instant and EDS sheds the burst
         // with 429/503 before processing it; anything else may have landed, so it is not resent
-        for (let attempt = 1; attempt <= DRIVER_INIT_FAILURE_MAX_ATTEMPTS; attempt++) {
-            const { status } = await postDriverInitFailure(body, encodedAuth)
+        const deadline = Date.now() + DRIVER_INIT_FAILURE_DEADLINE_MS
+        let attempts = 0
+        while (attempts < DRIVER_INIT_FAILURE_MAX_ATTEMPTS) {
+            const remaining = deadline - Date.now()
+            if (remaining <= 0) {
+                break
+            }
+            attempts++
+            const { status } = await postDriverInitFailure(body, encodedAuth, Math.min(DRIVER_INIT_FAILURE_SEND_TIMEOUT_MS, remaining))
             if (status !== 429 && status !== 503) {
                 BStackLogger.debug(`Sent EDS event ${DRIVER_INIT_FAILURE_EVENT} | Status ${status}`)
                 return
             }
-            if (attempt < DRIVER_INIT_FAILURE_MAX_ATTEMPTS) {
-                const delay = DRIVER_INIT_FAILURE_RETRY_BASE_MS * attempt * (1 + Math.random() * 2)
-                await new Promise((resolve) => setTimeout(resolve, delay))
+            if (attempts === DRIVER_INIT_FAILURE_MAX_ATTEMPTS) {
+                break
             }
+            const delay = DRIVER_INIT_FAILURE_RETRY_BASE_MS * attempts * (1 + Math.random() * 2)
+            if (Date.now() + delay >= deadline) {
+                break
+            }
+            await new Promise((resolve) => setTimeout(resolve, delay))
         }
-        BStackLogger.debug(`Failed to send EDS event ${DRIVER_INIT_FAILURE_EVENT} after ${DRIVER_INIT_FAILURE_MAX_ATTEMPTS} attempts`)
+        BStackLogger.debug(`Failed to send EDS event ${DRIVER_INIT_FAILURE_EVENT} after ${attempts} attempts`)
     } catch (error) {
         BStackLogger.debug(`Failed to send EDS event ${DRIVER_INIT_FAILURE_EVENT}: ${format(error)}`)
     }

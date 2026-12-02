@@ -4,6 +4,7 @@ import { BStackLogger } from '../../src/bstackLogger.js'
 import fs from 'node:fs'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { FUNNEL_INSTRUMENTATION_URL } from '../../src/constants.js'
+import { formatCreatedDay } from '../../src/instrumentation/createdDay.js'
 
 vi.mock('fetch')
 const mockedFetch = vi.mocked(fetch)
@@ -160,9 +161,9 @@ describe('DriverInitFailure', () => {
     })
 
     it('formats created_day as UTC ISO with microseconds and a UTC suffix', () => {
-        expect(FunnelTestEvent.formatCreatedDay(new Date('2026-12-01T09:41:04.106Z'))).toBe('2026-12-01T09:41:04.106000 UTC')
-        expect(FunnelTestEvent.formatCreatedDay(new Date('2026-03-25T23:59:59.007Z'))).toBe('2026-03-25T23:59:59.007000 UTC')
-        expect(FunnelTestEvent.formatCreatedDay(new Date('2026-12-01T23:30:00.000-05:00'))).toBe('2026-12-02T04:30:00.000000 UTC')
+        expect(formatCreatedDay(new Date('2026-12-01T09:41:04.106Z'))).toBe('2026-12-01T09:41:04.106000 UTC')
+        expect(formatCreatedDay(new Date('2026-03-25T23:59:59.007Z'))).toBe('2026-03-25T23:59:59.007000 UTC')
+        expect(formatCreatedDay(new Date('2026-12-01T23:30:00.000-05:00'))).toBe('2026-12-02T04:30:00.000000 UTC')
     })
 
     it('sends null testhub_uuid when the build uuid is not known', () => {
@@ -221,6 +222,69 @@ describe('DriverInitFailure', () => {
         vi.useRealTimers()
 
         expect(fetch).toHaveBeenCalledTimes(4)
+    })
+
+    describe('within the 10s deadline', () => {
+        const shedAfter = (ms: number) => (_url: unknown, init?: RequestInit) => new Promise<Response>((resolve, reject) => {
+            const timer = setTimeout(() => resolve(new Response('', { status: 503 })), ms)
+            init!.signal!.addEventListener('abort', () => {
+                clearTimeout(timer)
+                reject(new DOMException('aborted', 'AbortError'))
+            })
+        })
+
+        const timeSend = async () => {
+            const start = Date.now()
+            const sending = FunnelTestEvent.sendDriverInitFailure({ userName: 'user', accessKey: 'key', errorMessage: 'boom' })
+            await vi.runAllTimersAsync()
+            await sending
+            return Date.now() - start
+        }
+
+        beforeEach(() => {
+            vi.useFakeTimers()
+        })
+
+        afterEach(() => {
+            vi.useRealTimers()
+        })
+
+        it('skips a backoff that would overrun the deadline', async () => {
+            vi.spyOn(Math, 'random').mockReturnValue(1)
+            vi.mocked(fetch).mockImplementation(shedAfter(4000))
+
+            const elapsed = await timeSend()
+
+            expect(fetch).toHaveBeenCalledTimes(2)
+            expect(elapsed).toBe(9500)
+        })
+
+        it('caps the last attempt at the time remaining', async () => {
+            vi.spyOn(Math, 'random').mockReturnValue(0)
+            vi.mocked(fetch).mockImplementation(shedAfter(3000))
+
+            const elapsed = await timeSend()
+
+            expect(fetch).toHaveBeenCalledTimes(3)
+            expect(vi.mocked(fetch).mock.calls[2][1]!.signal!.aborted).toBe(true)
+            expect(elapsed).toBe(10000)
+        })
+
+        it('does not resend after an attempt times out', async () => {
+            vi.mocked(fetch).mockImplementation(shedAfter(60000))
+
+            const elapsed = await timeSend()
+
+            expect(fetch).toHaveBeenCalledTimes(1)
+            expect(elapsed).toBe(5000)
+        })
+
+        it('never exceeds the deadline while EDS keeps shedding', async () => {
+            for (const latency of [0, 1000, 2500, 4999]) {
+                vi.mocked(fetch).mockReset().mockImplementation(shedAfter(latency))
+                expect(await timeSend()).toBeLessThanOrEqual(10000)
+            }
+        })
     })
 
     it('does not resend a request that may have landed', async () => {
