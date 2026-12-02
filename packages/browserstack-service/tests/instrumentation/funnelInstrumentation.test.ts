@@ -5,6 +5,7 @@ import fs from 'node:fs'
 import got from 'got'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { FUNNEL_INSTRUMENTATION_URL } from '../../src/constants.js'
+import { formatCreatedDay } from '../../src/instrumentation/createdDay.js'
 
 vi.mock('got', () => ({
     default: {
@@ -218,9 +219,9 @@ describe('DriverInitFailure', () => {
     })
 
     it('formats created_day as UTC ISO with microseconds and a UTC suffix', () => {
-        expect(FunnelTestEvent.formatCreatedDay(new Date('2026-12-01T09:41:04.106Z'))).toBe('2026-12-01T09:41:04.106000 UTC')
-        expect(FunnelTestEvent.formatCreatedDay(new Date('2026-03-25T23:59:59.007Z'))).toBe('2026-03-25T23:59:59.007000 UTC')
-        expect(FunnelTestEvent.formatCreatedDay(new Date('2026-12-01T23:30:00.000-05:00'))).toBe('2026-12-02T04:30:00.000000 UTC')
+        expect(formatCreatedDay(new Date('2026-12-01T09:41:04.106Z'))).toBe('2026-12-01T09:41:04.106000 UTC')
+        expect(formatCreatedDay(new Date('2026-03-25T23:59:59.007Z'))).toBe('2026-03-25T23:59:59.007000 UTC')
+        expect(formatCreatedDay(new Date('2026-12-01T23:30:00.000-05:00'))).toBe('2026-12-02T04:30:00.000000 UTC')
     })
 
     it('sends null testhub_uuid when the build uuid is not known', () => {
@@ -276,6 +277,74 @@ describe('DriverInitFailure', () => {
         vi.useRealTimers()
 
         expect(got.post).toHaveBeenCalledTimes(4)
+    })
+
+    describe('within the 10s deadline', () => {
+        const shedAfter = (ms: number) => (_url: unknown, options: any) => new Promise((resolve, reject) => {
+            const limit = options.timeout.request
+            if (ms < limit) {
+                setTimeout(() => resolve({ statusCode: 503 }), ms)
+            } else {
+                setTimeout(() => reject(new Error(`Timeout awaiting 'request' for ${limit}ms`)), limit)
+            }
+        })
+
+        const timeSend = async () => {
+            const start = Date.now()
+            const sending = FunnelTestEvent.sendDriverInitFailure({ userName: 'user', accessKey: 'key', errorMessage: 'boom' })
+            await vi.runAllTimersAsync()
+            await sending
+            return Date.now() - start
+        }
+
+        let randomSpy: ReturnType<typeof vi.spyOn> | undefined
+
+        beforeEach(() => {
+            vi.useFakeTimers()
+        })
+
+        afterEach(() => {
+            randomSpy?.mockRestore()
+            randomSpy = undefined
+            vi.useRealTimers()
+        })
+
+        it('skips a backoff that would overrun the deadline', async () => {
+            randomSpy = vi.spyOn(Math, 'random').mockReturnValue(1)
+            vi.mocked(got.post).mockImplementation(shedAfter(4000) as never)
+
+            const elapsed = await timeSend()
+
+            expect(got.post).toHaveBeenCalledTimes(2)
+            expect(elapsed).toBe(9500)
+        })
+
+        it('caps the last attempt at the time remaining', async () => {
+            randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0)
+            vi.mocked(got.post).mockImplementation(shedAfter(3000) as never)
+
+            const elapsed = await timeSend()
+
+            expect(got.post).toHaveBeenCalledTimes(3)
+            expect((vi.mocked(got.post).mock.calls[2] as any)[1].timeout.request).toBe(2500)
+            expect(elapsed).toBe(10000)
+        })
+
+        it('does not resend after an attempt times out', async () => {
+            vi.mocked(got.post).mockImplementation(shedAfter(60000) as never)
+
+            const elapsed = await timeSend()
+
+            expect(got.post).toHaveBeenCalledTimes(1)
+            expect(elapsed).toBe(5000)
+        })
+
+        it('never exceeds the deadline while EDS keeps shedding', async () => {
+            for (const latency of [0, 1000, 2500, 4999]) {
+                vi.mocked(got.post).mockReset().mockImplementation(shedAfter(latency) as never)
+                expect(await timeSend()).toBeLessThanOrEqual(10000)
+            }
+        })
     })
 
     it('does not resend a request that may have landed', async () => {

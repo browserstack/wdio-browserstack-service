@@ -90,6 +90,7 @@ export const MAX_DRIVER_INIT_ERROR_BYTES = 8000
 export const DRIVER_INIT_FAILURE_SEND_TIMEOUT_MS = 5000
 export const DRIVER_INIT_FAILURE_MAX_ATTEMPTS = 4
 export const DRIVER_INIT_FAILURE_RETRY_BASE_MS = 500
+export const DRIVER_INIT_FAILURE_DEADLINE_MS = 10000
 
 // Env variables - Define all the env variable constants over here
 

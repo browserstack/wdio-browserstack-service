@@ -15,6 +15,7 @@ import { PERF_MEASUREMENT_ENV } from '../../constants.js'
 import APIUtils from '../../cli/apiUtils.js'
 import { CLIUtils } from '../../cli/cliUtils.js'
 import { EVENTS } from './constants.js'
+import { formatCreatedDay } from '../createdDay.js'
 
 // Telemetry must never throw into business logic. Node 18's perf_hooks rejects
 // negative timestamps (e.g. performance.now() under faked timers, or any other
@@ -390,7 +391,7 @@ export default class PerformanceTester {
                 })
             }
             measures = ensureEpochTimes(measures)
-            const formattedDate = `${new Date().toISOString().slice(0, 23)}000 UTC`
+            const formattedDate = formatCreatedDay()
 
             this.end(EVENTS.SDK_KEY_METRICS_PREPARATION, true)
             const payload = {
