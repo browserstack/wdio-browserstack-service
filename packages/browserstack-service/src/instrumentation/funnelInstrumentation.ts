@@ -223,7 +223,21 @@ function truncateToBytes(value: string, maxBytes: number) {
     if (buf.length <= maxBytes) {
         return value
     }
-    return new TextDecoder('utf-8', { fatal: false }).decode(buf.subarray(0, maxBytes))
+    let end = maxBytes
+    while (end > 0 && (buf[end] & 0xc0) === 0x80) {
+        end--
+    }
+    return buf.subarray(0, end).toString('utf8')
+}
+
+function scrubCredentials(message: string, secrets: Array<string | undefined>) {
+    let scrubbed = message.replace(/([a-z][a-z\d+.-]*:\/\/)[^\s/?#@]+@/gi, '$1***@')
+    for (const secret of secrets) {
+        if (secret) {
+            scrubbed = scrubbed.split(secret).join('***')
+        }
+    }
+    return scrubbed
 }
 
 export function buildDriverInitFailurePayload(details: DriverInitFailureDetails) {
@@ -245,7 +259,7 @@ export function buildDriverInitFailurePayload(details: DriverInitFailureDetails)
                 arch: os.arch()
             },
             event_json: {
-                errorMessage: truncateToBytes(`[DriverInitError] ${details.errorMessage}`, MAX_DRIVER_INIT_ERROR_BYTES),
+                errorMessage: truncateToBytes(`[DriverInitError] ${scrubCredentials(details.errorMessage, [details.accessKey, details.userName])}`, MAX_DRIVER_INIT_ERROR_BYTES),
                 framework: details.framework ? WDIO_NAMING_PREFIX + details.framework : 'unknown',
                 driverType: 'webdriverio',
                 event: DRIVER_INIT_FAILURE_EVENT_TAG,
@@ -313,6 +327,6 @@ export async function sendDriverInitFailure(details: DriverInitFailureDetails): 
         }
         BStackLogger.debug(`Failed to send EDS event ${DRIVER_INIT_FAILURE_EVENT} after ${attempts} attempts`)
     } catch (error) {
-        BStackLogger.debug(`Failed to send EDS event ${DRIVER_INIT_FAILURE_EVENT}: ${format(error)}`)
+        BStackLogger.debug(`Failed to send EDS event ${DRIVER_INIT_FAILURE_EVENT}: ${error instanceof Error ? error.message : 'unknown error'}`)
     }
 }
