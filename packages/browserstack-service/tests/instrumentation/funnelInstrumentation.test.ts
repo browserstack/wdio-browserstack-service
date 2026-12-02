@@ -241,16 +241,20 @@ describe('DriverInitFailure', () => {
             return Date.now() - start
         }
 
+        let randomSpy: ReturnType<typeof vi.spyOn> | undefined
+
         beforeEach(() => {
             vi.useFakeTimers()
         })
 
         afterEach(() => {
+            randomSpy?.mockRestore()
+            randomSpy = undefined
             vi.useRealTimers()
         })
 
         it('skips a backoff that would overrun the deadline', async () => {
-            vi.spyOn(Math, 'random').mockReturnValue(1)
+            randomSpy = vi.spyOn(Math, 'random').mockReturnValue(1)
             vi.mocked(fetch).mockImplementation(shedAfter(4000))
 
             const elapsed = await timeSend()
@@ -260,7 +264,7 @@ describe('DriverInitFailure', () => {
         })
 
         it('caps the last attempt at the time remaining', async () => {
-            vi.spyOn(Math, 'random').mockReturnValue(0)
+            randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0)
             vi.mocked(fetch).mockImplementation(shedAfter(3000))
 
             const elapsed = await timeSend()
