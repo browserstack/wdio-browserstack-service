@@ -277,8 +277,13 @@ function scrubCredentials(message: string, userName?: string, accessKey?: string
     return scrubbed
 }
 
+function resolveTesthubUuid() {
+    const candidates = [TestOpsConfig.getInstance().buildHashedId, process.env[BROWSERSTACK_TESTHUB_UUID]]
+    return candidates.find((value) => value && value !== 'null' && value !== 'undefined') || null
+}
+
 export function buildDriverInitFailurePayload(details: DriverInitFailureDetails) {
-    const testhubUuid = process.env[BROWSERSTACK_TESTHUB_UUID] || null
+    const testhubUuid = resolveTesthubUuid()
     const workerId = process.env.WDIO_WORKER_ID
     const platformIndex = workerId ? parseInt(workerId.split('-')[0], 10) || 0 : 0
     return {
