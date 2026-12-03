@@ -233,8 +233,25 @@ function truncateToBytes(value: string, maxBytes: number) {
 const SCRUB_INPUT_MAX_BYTES = MAX_DRIVER_INIT_ERROR_BYTES * 4
 const MIN_MASKED_USERNAME_LENGTH = 4
 
-function escapeRegExp(value: string) {
-    return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+function isWordChar(ch: string | undefined) {
+    return ch !== undefined && /[A-Za-z0-9_]/.test(ch)
+}
+
+function maskWholeToken(text: string, token: string) {
+    let out = ''
+    let from = 0
+    let at = text.indexOf(token)
+    while (at !== -1) {
+        const end = at + token.length
+        if (!isWordChar(text[at - 1]) && !isWordChar(text[end])) {
+            out += text.slice(from, at) + '***'
+            from = end
+            at = text.indexOf(token, end)
+        } else {
+            at = text.indexOf(token, at + 1)
+        }
+    }
+    return out + text.slice(from)
 }
 
 function scrubCredentials(message: string, userName?: string, accessKey?: string) {
@@ -255,7 +272,7 @@ function scrubCredentials(message: string, userName?: string, accessKey?: string
         .replace(/\b(Basic|Bearer)\s+[A-Za-z0-9._~+/=-]{8,}/g, '$1 ***')
         .replace(/\b(access_?key|key|token|password)(\s*=\s*["']?|["']\s*:\s*["']?)[^\s&"',;]+/gi, '$1$2***')
     if (userName && userName.length >= MIN_MASKED_USERNAME_LENGTH) {
-        scrubbed = scrubbed.replace(new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(userName)}(?![A-Za-z0-9_])`, 'g'), '***')
+        scrubbed = maskWholeToken(scrubbed, userName)
     }
     return scrubbed
 }
