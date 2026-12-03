@@ -5,6 +5,7 @@ import fs from 'node:fs'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { FUNNEL_INSTRUMENTATION_URL } from '../../src/constants.js'
 import { formatCreatedDay } from '../../src/instrumentation/createdDay.js'
+import TestOpsConfig from '../../src/testOps/testOpsConfig.js'
 
 vi.mock('fetch')
 const mockedFetch = vi.mocked(fetch)
@@ -172,6 +173,40 @@ describe('DriverInitFailure', () => {
 
         expect(payload.data.testhub_uuid).toBeNull()
         expect(payload.data.event_json.framework).toBe('unknown')
+    })
+
+    describe('testhub_uuid resolution', () => {
+        const testOpsConfig = TestOpsConfig.getInstance()
+        let savedBuildHashedId: string | undefined
+
+        beforeEach(() => {
+            savedBuildHashedId = testOpsConfig.buildHashedId
+            testOpsConfig.buildHashedId = undefined
+        })
+
+        afterEach(() => {
+            testOpsConfig.buildHashedId = savedBuildHashedId
+        })
+
+        it('prefers the build hashed id the process owns', () => {
+            testOpsConfig.buildHashedId = 'owned-build-uuid'
+            const payload = FunnelTestEvent.buildDriverInitFailurePayload({ errorMessage: 'boom' })
+
+            expect(payload.data.testhub_uuid).toBe('owned-build-uuid')
+            expect(payload.data.event_json.sdkRunId).toBe('owned-build-uuid')
+        })
+
+        it('falls back to the inherited env var in a worker', () => {
+            expect(FunnelTestEvent.buildDriverInitFailurePayload({ errorMessage: 'boom' }).data.testhub_uuid).toBe('testhub-uuid-1')
+        })
+
+        it.each(['undefined', 'null', ''])('treats an env value of %j as unknown', (value) => {
+            process.env.BROWSERSTACK_TESTHUB_UUID = value
+            const payload = FunnelTestEvent.buildDriverInitFailurePayload({ errorMessage: 'boom' })
+
+            expect(payload.data.testhub_uuid).toBeNull()
+            expect(payload.data.event_json.sdkRunId).toBeNull()
+        })
     })
 
     it('caps the error message at 8000 bytes', () => {
