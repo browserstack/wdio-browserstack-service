@@ -58,7 +58,7 @@ import UsageStats from './testOps/usageStats.js'
 import TestOpsConfig from './testOps/testOpsConfig.js'
 import type { StartBinSessionResponse } from './grpc/index.js'
 import APIUtils from './cli/apiUtils.js'
-import tar from 'tar'
+import { create } from 'tar'
 import { fileFromPath } from 'formdata-node/file-from-path'
 
 const pGitconfig = promisify(gitconfig)
@@ -1574,7 +1574,7 @@ export async function uploadLogs(user: string | undefined, key: string | undefin
             copiedFileNames.push(path.basename(f))
         }
 
-        await tar.create(
+        await create(
             {
                 file: tarPath,
                 cwd: tmpDir,
