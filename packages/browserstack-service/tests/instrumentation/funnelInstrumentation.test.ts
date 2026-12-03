@@ -341,6 +341,21 @@ describe('DriverInitFailure', () => {
             .toBe('[DriverInitError] user *** rejected; janet, jane_x and xjane kept')
     })
 
+    it('masks a whole-token userName that overlaps a rejected match', () => {
+        expect(scrubbed('abab-ab ababa abab', 'abab'))
+            .toBe('[DriverInitError] ***-ab ababa ***')
+    })
+
+    it('treats regex metacharacters in a userName literally', () => {
+        expect(scrubbed('user a.b+c(1) rejected; axb+c(1) kept; a.b+c(1)', 'a.b+c(1)'))
+            .toBe('[DriverInitError] user *** rejected; axb+c(1) kept; ***')
+    })
+
+    it('masks every occurrence of a whole-token userName', () => {
+        expect(scrubbed('jane jane,jane;(jane)', 'jane'))
+            .toBe('[DriverInitError] *** ***,***;(***)')
+    })
+
     it('logs only the error message when the send throws', async () => {
         const debug = vi.spyOn(BStackLogger, 'debug').mockImplementation(() => {})
         const error = Object.assign(new Error('socket hang up'), { options: { headers: { authorization: 'Basic c2VjcmV0' } } })
