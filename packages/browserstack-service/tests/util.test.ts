@@ -3,6 +3,7 @@ import type { LaunchResponse } from '../src/types.js'
 
 import { describe, expect, it, vi, beforeEach, afterEach, beforeAll } from 'vitest'
 import got from 'got'
+import { create } from 'tar'
 import gitRepoInfo from 'git-repo-info'
 import CrashReporter from '../src/crash-reporter.js'
 import logger from '@wdio/logger'
@@ -106,9 +107,7 @@ vi.mock('fs', () => ({
 }))
 
 vi.mock('tar', () => ({
-    default: {
-        create: vi.fn().mockResolvedValue(undefined)
-    }
+    create: vi.fn().mockResolvedValue(undefined)
 }))
 
 vi.mock('formdata-node/file-from-path', () => ({
@@ -1535,6 +1534,10 @@ describe('uploadLogs', function () {
     })
     it('should upload the logs', async function () {
         await expect(uploadLogs('some_user', 'some_key', 'some_uuid')).resolves.not.toThrow()
+        expect(create).toHaveBeenCalledWith(
+            expect.objectContaining({ file: '/tmp/logs.tar', cwd: '/tmp' }),
+            expect.any(Array)
+        )
     })
 })
 
