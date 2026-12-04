@@ -19,6 +19,7 @@ import type { BrowserstackConfig, BrowserstackOptions, MultiRemoteAction } from 
 import type { Pickle, Feature, ITestCaseHookParameter, CucumberHook } from './cucumber-types.js'
 import InsightsHandler from './insights-handler.js'
 import TestReporter from './reporter.js'
+import DriverInitFailureReporter, { handOffDriverInitFailure } from './driverInitFailureReporter.js'
 import { DEFAULT_OPTIONS, NOT_ALLOWED_KEYS_IN_CAPS, PERF_MEASUREMENT_ENV } from './constants.js'
 import CrashReporter from './crash-reporter.js'
 import AccessibilityHandler from './accessibility-handler.js'
@@ -35,7 +36,7 @@ import { shouldProcessEventForTesthub } from './testHub/utils.js'
 import PerformanceTester from './instrumentation/performance/performance-tester.js'
 import * as PERFORMANCE_SDK_EVENTS from './instrumentation/performance/constants.js'
 import { EVENTS } from './instrumentation/performance/constants.js'
-import { sendDriverInitFailure } from './instrumentation/funnelInstrumentation.js'
+import { getDriverInitFailureDeadlineMs, sendDriverInitFailure, stripWebDriverRequestDetails } from './instrumentation/funnelInstrumentation.js'
 import { BrowserstackCLI } from './cli/index.js'
 import { drainSkipReports, markTestStarted, reportSuiteSkipped } from './cli/skipReporter.js'
 import { CLIUtils } from './cli/cliUtils.js'
@@ -122,6 +123,9 @@ export default class BrowserstackService implements Services.ServiceInstance {
         PerformanceTester.startMonitoring('performance-report-service.csv')
         if (shouldProcessEventForTesthub('')) {
             this._config.reporters?.push(TestReporter)
+        }
+        if (this._config.reporters && !this._config.reporters.includes(DriverInitFailureReporter)) {
+            this._config.reporters.push(DriverInitFailureReporter)
         }
 
         if (process.env.BROWSERSTACK_TURBOSCALE) {
@@ -679,8 +683,14 @@ export default class BrowserstackService implements Services.ServiceInstance {
     @PerformanceTester.Measure(PERFORMANCE_SDK_EVENTS.EVENTS.SDK_HOOK, { hookType: 'after' })
     async after (result: number) {
         // wdio calls `after` without `before` only when the worker could not create its session
-        if (this._sessionInitAttempted && !this._sessionCreated) {
-            await this._reportDriverInitFailure()
+        if (this._sessionInitAttempted && !this._sessionCreated && !this._driverInitFailureReported) {
+            this._driverInitFailureReported = true
+            // the newSession error reaches only reporters, on `runner:end`, after this hook
+            const deadlineMs = getDriverInitFailureDeadlineMs(this._config.reporterSyncTimeout)
+            const handedOff = handOffDriverInitFailure((runnerError) => this._reportDriverInitFailure(runnerError, deadlineMs))
+            if (!handedOff) {
+                await this._reportDriverInitFailure()
+            }
         }
         try {
             PerformanceTester.start(PERFORMANCE_SDK_EVENTS.HOOK_EVENTS.AFTER)
@@ -1088,18 +1098,16 @@ export default class BrowserstackService implements Services.ServiceInstance {
         return Boolean(isBrowserstackSession(this._browser)) && BrowserstackCLI.getInstance().isRunning()
     }
 
-    async _reportDriverInitFailure() {
-        if (this._driverInitFailureReported) {
-            return
-        }
-        this._driverInitFailureReported = true
+    async _reportDriverInitFailure(runnerError?: string, deadlineMs?: number) {
         try {
             const { hostname, connectionRetryTimeout, connectionRetryCount } = this._config
+            const newSessionError = runnerError ? stripWebDriverRequestDetails(runnerError).trim() : ''
             await sendDriverInitFailure({
                 userName: this._config.user,
                 accessKey: this._config.key,
                 framework: this._config.framework,
-                errorMessage: `WebdriverIO session could not be created (hostname=${hostname}, connectionRetryTimeout=${connectionRetryTimeout}ms, connectionRetryCount=${connectionRetryCount})`
+                errorMessage: newSessionError || `WebdriverIO session could not be created (hostname=${hostname}, connectionRetryTimeout=${connectionRetryTimeout}ms, connectionRetryCount=${connectionRetryCount})`,
+                deadlineMs
             })
         } catch (err) {
             BStackLogger.debug(`Exception reporting driver init failure: ${util.format(err)}`)
