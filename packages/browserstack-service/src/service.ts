@@ -19,6 +19,7 @@ import type { BrowserstackConfig, BrowserstackOptions, MultiRemoteAction } from 
 import type { Pickle, Feature, ITestCaseHookParameter, CucumberHook } from './cucumber-types.js'
 import InsightsHandler from './insights-handler.js'
 import TestReporter from './reporter.js'
+import DriverInitFailureReporter, { handOffDriverInitFailure } from './driverInitFailureReporter.js'
 import { DEFAULT_OPTIONS, NOT_ALLOWED_KEYS_IN_CAPS, PERF_MEASUREMENT_ENV } from './constants.js'
 import CrashReporter from './crash-reporter.js'
 import AccessibilityHandler from './accessibility-handler.js'
@@ -35,6 +36,7 @@ import { shouldProcessEventForTesthub } from './testHub/utils.js'
 import PerformanceTester from './instrumentation/performance/performance-tester.js'
 import * as PERFORMANCE_SDK_EVENTS from './instrumentation/performance/constants.js'
 import { EVENTS } from './instrumentation/performance/constants.js'
+import { getDriverInitFailureDeadlineMs, sendDriverInitFailure, stripWebDriverRequestDetails } from './instrumentation/funnelInstrumentation.js'
 import { BrowserstackCLI } from './cli/index.js'
 import { drainSkipReports, markTestStarted, reportSuiteSkipped } from './cli/skipReporter.js'
 import { CLIUtils } from './cli/cliUtils.js'
@@ -91,6 +93,9 @@ export default class BrowserstackService implements Services.ServiceInstance {
     // @wdio/mocha-framework 10 defaults mocha's `failHookAffectedTests` on: tests behind a
     // failed before/beforeEach hook are failed rather than dropped
     private _mochaFailHookAffectedTests: boolean = false
+    private _sessionInitAttempted: boolean = false
+    private _sessionCreated: boolean = false
+    private _driverInitFailureReported: boolean = false
 
     constructor (
         options: BrowserstackConfig & Options.Testrunner,
@@ -118,6 +123,9 @@ export default class BrowserstackService implements Services.ServiceInstance {
         PerformanceTester.startMonitoring('performance-report-service.csv')
         if (shouldProcessEventForTesthub('')) {
             this._config.reporters?.push(TestReporter)
+        }
+        if (this._config.reporters && !this._config.reporters.includes(DriverInitFailureReporter)) {
+            this._config.reporters.push(DriverInitFailureReporter)
         }
 
         if (process.env.BROWSERSTACK_TURBOSCALE) {
@@ -150,6 +158,7 @@ export default class BrowserstackService implements Services.ServiceInstance {
 
     @PerformanceTester.Measure(PERFORMANCE_SDK_EVENTS.EVENTS.SDK_HOOK, { hookType: 'beforeSession' })
     async beforeSession(config: Omit<Options.Testrunner, 'capabilities'>, capabilities: WebdriverIO.Capabilities) {
+        this._sessionInitAttempted = true
         PerformanceTester.start(PERFORMANCE_SDK_EVENTS.DRIVER_EVENT.INIT)
 
         // if no user and key is specified even though a browserstack service was
@@ -216,6 +225,7 @@ export default class BrowserstackService implements Services.ServiceInstance {
 
     @PerformanceTester.Measure(PERFORMANCE_SDK_EVENTS.EVENTS.SDK_HOOK, { hookType: 'before' })
     async before(caps: Capabilities.ResolvedTestrunnerCapabilities, specs: string[], browser: WebdriverIO.Browser) {
+        this._sessionCreated = true
         // End device allocation tracking - remote session is now created and browser object is available
         PerformanceTester.end(PERFORMANCE_SDK_EVENTS.EVENTS.SDK_DEVICE_ALLOCATION, true, 'Device allocated and session created')
         BStackLogger.debug('Device allocation tracking ended - remote session created successfully')
@@ -672,6 +682,16 @@ export default class BrowserstackService implements Services.ServiceInstance {
 
     @PerformanceTester.Measure(PERFORMANCE_SDK_EVENTS.EVENTS.SDK_HOOK, { hookType: 'after' })
     async after (result: number) {
+        // wdio calls `after` without `before` only when the worker could not create its session
+        if (this._sessionInitAttempted && !this._sessionCreated && !this._driverInitFailureReported) {
+            this._driverInitFailureReported = true
+            // the newSession error reaches only reporters, on `runner:end`, after this hook
+            const deadlineMs = getDriverInitFailureDeadlineMs(this._config.reporterSyncTimeout)
+            const handedOff = handOffDriverInitFailure((runnerError) => this._reportDriverInitFailure(runnerError, deadlineMs))
+            if (!handedOff) {
+                await this._reportDriverInitFailure()
+            }
+        }
         try {
             PerformanceTester.start(PERFORMANCE_SDK_EVENTS.HOOK_EVENTS.AFTER)
             PerformanceTester.start(PERFORMANCE_SDK_EVENTS.DRIVER_EVENT.QUIT)
@@ -1076,6 +1096,22 @@ export default class BrowserstackService implements Services.ServiceInstance {
      */
     private _isCliAccessibilityFlow (): boolean {
         return Boolean(isBrowserstackSession(this._browser)) && BrowserstackCLI.getInstance().isRunning()
+    }
+
+    async _reportDriverInitFailure(runnerError?: string, deadlineMs?: number) {
+        try {
+            const { hostname, connectionRetryTimeout, connectionRetryCount } = this._config
+            const newSessionError = runnerError ? stripWebDriverRequestDetails(runnerError).trim() : ''
+            await sendDriverInitFailure({
+                userName: this._config.user,
+                accessKey: this._config.key,
+                framework: this._config.framework,
+                errorMessage: newSessionError || `WebdriverIO session could not be created (hostname=${hostname}, connectionRetryTimeout=${connectionRetryTimeout}ms, connectionRetryCount=${connectionRetryCount})`,
+                deadlineMs
+            })
+        } catch (err) {
+            BStackLogger.debug(`Exception reporting driver init failure: ${util.format(err)}`)
+        }
     }
 
     @PerformanceTester.Measure(PERFORMANCE_SDK_EVENTS.EVENTS.SDK_HOOK, { hookType: 'onReload' })

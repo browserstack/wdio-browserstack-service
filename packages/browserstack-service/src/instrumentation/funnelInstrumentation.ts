@@ -5,15 +5,30 @@ import fs from 'node:fs'
 import UsageStats, { type UsageStat } from '../testOps/usageStats.js'
 import { BStackLogger } from '../bstackLogger.js'
 import type BrowserStackConfig from '../config.js'
-import { BSTACK_SERVICE_VERSION, WDIO_NAMING_PREFIX } from '../constants.js'
+import {
+    BSTACK_SERVICE_VERSION,
+    WDIO_NAMING_PREFIX,
+    BROWSERSTACK_TESTHUB_UUID,
+    DRIVER_INIT_FAILURE_EVENT,
+    DRIVER_INIT_FAILURE_EVENT_TAG,
+    MAX_DRIVER_INIT_ERROR_BYTES,
+    DRIVER_INIT_FAILURE_SEND_TIMEOUT_MS,
+    DRIVER_INIT_FAILURE_MAX_ATTEMPTS,
+    DRIVER_INIT_FAILURE_RETRY_BASE_MS,
+    DRIVER_INIT_FAILURE_DEADLINE_MS,
+    DRIVER_INIT_FAILURE_MIN_DEADLINE_MS,
+    DRIVER_INIT_FAILURE_SYNC_MARGIN_MS,
+    DEFAULT_REPORTER_SYNC_TIMEOUT_MS
+} from '../constants.js'
 import { getDataFromWorkers } from '../data-store.js'
 import { getProductMap } from '../testHub/utils.js'
-import fetchWrap from '../fetchWrapper.js'
+import fetchWrap, { _fetch } from '../fetchWrapper.js'
 import type { FunnelData, EventProperties } from '../types.js'
 import TestOpsConfig from '../testOps/testOpsConfig.js'
 import APIUtils from '../cli/apiUtils.js'
 import PerformanceTester from './performance/performance-tester.js'
 import { EVENTS } from './performance/constants.js'
+import { formatCreatedDay } from './createdDay.js'
 
 async function fireFunnelTestEvent(eventType: string, config: BrowserStackConfig, isCLIEnabled = false) {
     if (!config.userName || !config.accessKey) {
@@ -197,4 +212,183 @@ function getLanguageFramework(framework?: string) {
 function getReferrer(framework?: string) {
     const fullName = framework ? WDIO_NAMING_PREFIX + framework : 'WebdriverIO'
     return `${fullName}/${BSTACK_SERVICE_VERSION}`
+}
+
+export interface DriverInitFailureDetails {
+    userName?: string
+    accessKey?: string
+    framework?: string
+    errorMessage: string
+    deadlineMs?: number
+}
+
+const WEBDRIVER_REQUEST_DETAILS = ' when running "'
+
+// webdriver appends the failed request, whose capabilities carry the user's credentials
+export function stripWebDriverRequestDetails(message: string) {
+    const at = message.indexOf(WEBDRIVER_REQUEST_DETAILS)
+    return at === -1 ? message : message.slice(0, at)
+}
+
+// a send deferred to `runner:end` must settle before wdio stops waiting for reporters to sync
+export function getDriverInitFailureDeadlineMs(reporterSyncTimeout?: unknown) {
+    const syncTimeout = typeof reporterSyncTimeout === 'number' && Number.isFinite(reporterSyncTimeout)
+        ? reporterSyncTimeout
+        : DEFAULT_REPORTER_SYNC_TIMEOUT_MS
+    return Math.min(DRIVER_INIT_FAILURE_DEADLINE_MS, Math.max(DRIVER_INIT_FAILURE_MIN_DEADLINE_MS, syncTimeout - DRIVER_INIT_FAILURE_SYNC_MARGIN_MS))
+}
+
+function truncateToBytes(value: string, maxBytes: number) {
+    const buf = Buffer.from(value, 'utf8')
+    if (buf.length <= maxBytes) {
+        return value
+    }
+    let end = maxBytes
+    while (end > 0 && (buf[end] & 0xc0) === 0x80) {
+        end--
+    }
+    return buf.subarray(0, end).toString('utf8')
+}
+
+const SCRUB_INPUT_MAX_BYTES = MAX_DRIVER_INIT_ERROR_BYTES * 4
+const MIN_MASKED_USERNAME_LENGTH = 4
+
+function isWordChar(ch: string | undefined) {
+    return ch !== undefined && /[A-Za-z0-9_]/.test(ch)
+}
+
+function maskWholeToken(text: string, token: string) {
+    let out = ''
+    let from = 0
+    let at = text.indexOf(token)
+    while (at !== -1) {
+        const end = at + token.length
+        if (!isWordChar(text[at - 1]) && !isWordChar(text[end])) {
+            out += text.slice(from, at) + '***'
+            from = end
+            at = text.indexOf(token, end)
+        } else {
+            at = text.indexOf(token, at + 1)
+        }
+    }
+    return out + text.slice(from)
+}
+
+function scrubCredentials(message: string, userName?: string, accessKey?: string) {
+    let scrubbed = message
+    const literals = new Set<string>()
+    if (accessKey) {
+        literals.add(accessKey)
+        literals.add(encodeURIComponent(accessKey))
+        if (userName) {
+            literals.add(Buffer.from(`${userName}:${accessKey}`).toString('base64'))
+        }
+    }
+    for (const literal of [...literals].sort((a, b) => b.length - a.length)) {
+        scrubbed = scrubbed.split(literal).join('***')
+    }
+    scrubbed = scrubbed
+        .replace(/:\/\/[^\s/?#@]+@/g, '://***@')
+        .replace(/\b(Basic|Bearer)\s+[A-Za-z0-9._~+/=-]{8,}/g, '$1 ***')
+        .replace(/\b(access_?key|key|token|password)(\s*=\s*["']?|["']\s*:\s*["']?)[^\s&"',;]+/gi, '$1$2***')
+    if (userName && userName.length >= MIN_MASKED_USERNAME_LENGTH) {
+        scrubbed = maskWholeToken(scrubbed, userName)
+    }
+    return scrubbed
+}
+
+function resolveTesthubUuid() {
+    const candidates = [TestOpsConfig.getInstance().buildHashedId, process.env[BROWSERSTACK_TESTHUB_UUID]]
+    return candidates.find((value) => value && value !== 'null' && value !== 'undefined') || null
+}
+
+export function buildDriverInitFailurePayload(details: DriverInitFailureDetails) {
+    const testhubUuid = resolveTesthubUuid()
+    const workerId = process.env.WDIO_WORKER_ID
+    const platformIndex = workerId ? parseInt(workerId.split('-')[0], 10) || 0 : 0
+    return {
+        event_type: 'sdk_events',
+        data: {
+            testhub_uuid: testhubUuid,
+            created_day: formatCreatedDay(),
+            event_name: DRIVER_INIT_FAILURE_EVENT,
+            user_data: details.userName || null,
+            host_info: {
+                hostname: os.hostname(),
+                platform: os.platform(),
+                type: os.type(),
+                version: os.version(),
+                arch: os.arch()
+            },
+            event_json: {
+                errorMessage: truncateToBytes(`[DriverInitError] ${scrubCredentials(truncateToBytes(stripWebDriverRequestDetails(details.errorMessage), SCRUB_INPUT_MAX_BYTES), details.userName, details.accessKey)}`, MAX_DRIVER_INIT_ERROR_BYTES),
+                framework: details.framework ? WDIO_NAMING_PREFIX + details.framework : 'unknown',
+                driverType: 'webdriverio',
+                event: DRIVER_INIT_FAILURE_EVENT_TAG,
+                timestamp: Date.now(),
+                worker: workerId || String(process.pid),
+                platform: platformIndex,
+                sdkRunId: testhubUuid
+            }
+        }
+    }
+}
+
+async function postDriverInitFailure(body: string, encodedAuth: string, timeoutMs: number) {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    timer.unref?.()
+    try {
+        return await _fetch(`${APIUtils.EDS_URL}/send_sdk_events`, {
+            method: 'POST',
+            headers: {
+                'content-type': 'application/json',
+                Authorization: `Basic ${encodedAuth}`
+            },
+            body,
+            signal: controller.signal
+        })
+    } finally {
+        clearTimeout(timer)
+    }
+}
+
+export async function sendDriverInitFailure(details: DriverInitFailureDetails): Promise<void> {
+    try {
+        if (!details.userName || !details.accessKey) {
+            return
+        }
+        const payload = buildDriverInitFailurePayload(details)
+        BStackLogger.debug(`${DRIVER_INIT_FAILURE_EVENT} payload ${JSON.stringify(payload.data.event_json)}`)
+        const body = JSON.stringify(payload)
+        const encodedAuth = Buffer.from(`${details.userName}:${details.accessKey}`, 'utf8').toString('base64')
+
+        // workers whose sessions fail together post at the same instant and EDS sheds the burst
+        // with 429/503 before processing it; anything else may have landed, so it is not resent
+        const deadline = Date.now() + Math.min(DRIVER_INIT_FAILURE_DEADLINE_MS, details.deadlineMs ?? DRIVER_INIT_FAILURE_DEADLINE_MS)
+        let attempts = 0
+        while (attempts < DRIVER_INIT_FAILURE_MAX_ATTEMPTS) {
+            const remaining = deadline - Date.now()
+            if (remaining <= 0) {
+                break
+            }
+            attempts++
+            const { status } = await postDriverInitFailure(body, encodedAuth, Math.min(DRIVER_INIT_FAILURE_SEND_TIMEOUT_MS, remaining))
+            if (status !== 429 && status !== 503) {
+                BStackLogger.debug(`Sent EDS event ${DRIVER_INIT_FAILURE_EVENT} | Status ${status}`)
+                return
+            }
+            if (attempts === DRIVER_INIT_FAILURE_MAX_ATTEMPTS) {
+                break
+            }
+            const delay = DRIVER_INIT_FAILURE_RETRY_BASE_MS * attempts * (1 + Math.random() * 2)
+            if (Date.now() + delay >= deadline) {
+                break
+            }
+            await new Promise((resolve) => setTimeout(resolve, delay))
+        }
+        BStackLogger.debug(`Failed to send EDS event ${DRIVER_INIT_FAILURE_EVENT} after ${attempts} attempts`)
+    } catch (error) {
+        BStackLogger.debug(`Failed to send EDS event ${DRIVER_INIT_FAILURE_EVENT}: ${error instanceof Error ? error.message : 'unknown error'}`)
+    }
 }
