@@ -56,6 +56,8 @@ export default class TestHubModule extends BaseModule {
      */
     private pendingTestFinishes: Map<string, { args: Record<string, unknown>, uuid: string }> = new Map()
 
+    private testSessionEventSent = false
+
     /**
      * Create a new TestHubModule
      */
@@ -79,6 +81,10 @@ export default class TestHubModule extends BaseModule {
      */
     getModuleName() {
         return TestHubModule.MODULE_NAME
+    }
+
+    hasSentTestSessionEvent(): boolean {
+        return this.testSessionEventSent
     }
 
     onBeforeTest(args: Record<string, unknown>) {
@@ -301,7 +307,7 @@ export default class TestHubModule extends BaseModule {
                 testFrameworkVersion: testFWVersion,
                 testFrameworkState: testState.toString(),
                 testHookState: hookState.toString(),
-                testUuid: TestFramework.getState(instance, TestFrameworkConstants.KEY_TEST_UUID).toString(),
+                testUuid: (args.testUuid as string | undefined) || TestFramework.getState(instance, TestFrameworkConstants.KEY_TEST_UUID).toString(),
                 executionContext,
                 automationSessions: [],
                 platformIndex: process.env.WDIO_WORKER_ID ? parseInt(process.env.WDIO_WORKER_ID.split('-')[0]) : 0,
@@ -374,6 +380,7 @@ export default class TestHubModule extends BaseModule {
 
             this.logger.debug(`sendTestSessionEvent payload: ${JSON.stringify(payload)}`)
             await GrpcClient.getInstance().testSessionEvent(payload)
+            this.testSessionEventSent = true
             this.logger.debug(`sendTestSessionEvent complete for testState: ${testState} hookState: ${hookState}`)
         } catch (error) {
             this.logger.error(`sendTestSessionEvent: Error sending grpc call: event=${JSON.stringify(args)}, error=${error}`)

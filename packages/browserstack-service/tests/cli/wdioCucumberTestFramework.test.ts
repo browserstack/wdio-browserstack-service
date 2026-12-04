@@ -118,3 +118,52 @@ describe('scenario end — stamped after the TEST/POST observers', () => {
         expect(order).toEqual([])
     })
 })
+
+describe('pre-scenario bookkeeping', () => {
+    let framework: WdioCucumberTestFramework
+
+    beforeEach(() => {
+        framework = new WdioCucumberTestFramework(['WebdriverIO-cucumber'], { 'WebdriverIO-cucumber': '9.0.0' }, 'bin-1')
+        framework.runHooks = vi.fn(async () => {}) as never
+    })
+
+    it('reports a started scenario only after TEST/PRE', async () => {
+        expect(framework.hasStartedScenario()).toBe(false)
+
+        await framework.trackEvent(TestFrameworkState.BEFORE_ALL, HookState.PRE, {})
+        expect(framework.hasStartedScenario()).toBe(false)
+
+        await framework.trackEvent(TestFrameworkState.TEST, HookState.PRE, {})
+        expect(framework.hasStartedScenario()).toBe(true)
+    })
+
+    it('builds a detached BEFORE_ALL hook that does not replace the tracked instance', () => {
+        framework.onFeatureStart(RELATIVE_URI, FEATURE as never)
+        const tracked = (framework as any).constructor.getTrackedInstance()
+
+        const { instance, hookId } = framework.buildPreScenarioHookInstance()
+
+        expect((framework as any).constructor.getTrackedInstance()).toBe(tracked)
+        const data = instance.getAllData()
+        expect(data.get(TestFrameworkConstants.KEY_HOOK_ID)).toBe(hookId)
+        expect(data.get(TestFrameworkConstants.KEY_TEST_UUID)).not.toBe(hookId)
+        const started = data.get(TestFrameworkConstants.KEY_HOOKS_STARTED).get('BEFORE_ALL')
+        expect(started).toHaveLength(1)
+        expect(started[0].hook_result).toBe('pending')
+        expect(started[0].test_file_path).toBe(ABSOLUTE_URI)
+        expect(data.get(TestFrameworkConstants.KEY_HOOKS_FINISHED).size).toBe(0)
+    })
+
+    it('finishes the hook as failed with a duration from session-ready', () => {
+        framework.onSessionReady(ABSOLUTE_URI)
+        const { instance } = framework.buildPreScenarioHookInstance()
+
+        framework.finishPreScenarioHook(instance)
+
+        const finished = instance.getAllData().get(TestFrameworkConstants.KEY_HOOKS_FINISHED).get('BEFORE_ALL')
+        expect(finished).toHaveLength(1)
+        expect(finished[0].hook_result).toBe('failed')
+        expect(finished[0].hook_duration).toBeGreaterThanOrEqual(0)
+        expect(finished[0].hook_name).toBe(`BEFORE_ALL for ${RELATIVE_URI}`)
+    })
+})

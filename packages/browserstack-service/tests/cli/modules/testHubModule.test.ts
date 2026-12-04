@@ -381,6 +381,37 @@ describe('TestHubModule', () => {
             })
         })
 
+        it('sends on the uuid passed in args instead of the instance test uuid', async () => {
+            vi.mocked(TestFramework.getState).mockImplementation((instance, key) =>
+                key === TestFrameworkConstants.KEY_TEST_UUID ? 'test-uuid-123' : 'v')
+            const mockInstance = {
+                getContext: vi.fn(() => ({ getThreadId: vi.fn(() => 't'), getProcessId: vi.fn(() => 'p') })),
+                getCurrentTestState: vi.fn(() => TestFrameworkState.BEFORE_ALL),
+                getCurrentHookState: vi.fn(() => HookState.PRE)
+            }
+
+            await testHubModule.sendTestSessionEvent({ instance: mockInstance, autoInstance: [], testUuid: 'hook-uuid-1' })
+
+            expect(mockGrpcClient.testSessionEvent).toHaveBeenCalledWith(expect.objectContaining({ testUuid: 'hook-uuid-1' }))
+        })
+
+        it('records that a session event was sent only once one succeeds', async () => {
+            const mockInstance = {
+                getContext: vi.fn(() => ({ getThreadId: vi.fn(() => 't'), getProcessId: vi.fn(() => 'p') })),
+                getCurrentTestState: vi.fn(() => TestFrameworkState.TEST),
+                getCurrentHookState: vi.fn(() => HookState.PRE)
+            }
+            vi.mocked(TestFramework.getState).mockReturnValue('v')
+            expect(testHubModule.hasSentTestSessionEvent()).toBe(false)
+
+            mockGrpcClient.testSessionEvent.mockRejectedValueOnce(new Error('down'))
+            await expect(testHubModule.sendTestSessionEvent({ instance: mockInstance, autoInstance: [] })).rejects.toThrow()
+            expect(testHubModule.hasSentTestSessionEvent()).toBe(false)
+
+            await testHubModule.sendTestSessionEvent({ instance: mockInstance, autoInstance: [] })
+            expect(testHubModule.hasSentTestSessionEvent()).toBe(true)
+        })
+
         it('should handle gRPC error and throw', async () => {
             const error = new Error('gRPC connection failed')
             mockGrpcClient.testSessionEvent.mockRejectedValue(error)
