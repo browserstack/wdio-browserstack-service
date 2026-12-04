@@ -36,7 +36,7 @@ import PerformanceTester from './instrumentation/performance/performance-tester.
 import * as PERFORMANCE_SDK_EVENTS from './instrumentation/performance/constants.js'
 import { EVENTS } from './instrumentation/performance/constants.js'
 import { BrowserstackCLI } from './cli/index.js'
-import { drainSkipReports, markTestStarted, reportSuiteSkipped } from './cli/skipReporter.js'
+import { drainSkipReports, markTestStarted, reportSuiteSkipped, setMochaGrep } from './cli/skipReporter.js'
 import { CLIUtils } from './cli/cliUtils.js'
 
 import { _fetch as fetch } from './fetchWrapper.js'
@@ -114,6 +114,9 @@ export default class BrowserstackService implements Services.ServiceInstance {
         this._mochaBail = this._config?.framework === 'mocha' && Boolean(bailOpt) && !isFalse(bailOpt)
         const failHookAffectedTestsOpt: unknown = this._config?.mochaOpts?.failHookAffectedTests
         this._mochaFailHookAffectedTests = this._config?.framework === 'mocha' && failHookAffectedTestsOpt !== false
+        if (this._config?.framework === 'mocha') {
+            setMochaGrep(this._config.mochaOpts)
+        }
 
         PerformanceTester.startMonitoring('performance-report-service.csv')
         if (shouldProcessEventForTesthub('')) {
