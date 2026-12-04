@@ -5,7 +5,10 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import type { Frameworks } from '@wdio/types'
 import logger from '@wdio/logger'
 
+import type { RunnerStats } from '@wdio/reporter'
+
 import BrowserstackService from '../src/service.js'
+import DriverInitFailureReporter from '../src/driverInitFailureReporter.js'
 import * as utils from '../src/util.js'
 import InsightsHandler from '../src/insights-handler.js'
 import { BrowserstackCLI } from '../src/cli/index.js'
@@ -3309,5 +3312,152 @@ describe('DriverInitFailure when the worker cannot create its session', () => {
 
         await expect(realAfter.call(svc, 1)).resolves.not.toThrow()
         expect(edsCalls()).toHaveLength(1)
+    })
+
+    it('registers its reporter after the user reporters and leaves them untouched', () => {
+        class UserReporter {}
+        const userReporters = ['dot', ['spec', { addConsoleLogs: true }], UserReporter]
+        for (const testObservability of [true, false]) {
+            const reporters: unknown[] = [...userReporters]
+            const config = { user: 'foo', key: 'bar', framework: 'mocha', reporters }
+            new BrowserstackService({ testObservability } as never, [] as never, config as never)
+            new BrowserstackService({ testObservability } as never, [] as never, config as never)
+
+            expect(reporters.slice(0, userReporters.length)).toEqual(userReporters)
+            expect(reporters[2]).toBe(UserReporter)
+            expect(reporters.filter((reporter) => reporter === DriverInitFailureReporter)).toHaveLength(1)
+            expect(reporters.at(-1)).toBe(DriverInitFailureReporter)
+            expect(reporters.filter((reporter) => !userReporters.includes(reporter) && reporter !== DriverInitFailureReporter)
+                .every((reporter) => typeof reporter === 'function')).toBe(true)
+        }
+        expect(() => new BrowserstackService({} as never, [] as never, { user: 'foo', key: 'bar' } as never)).not.toThrow()
+    })
+
+    describe('with its reporter loaded', () => {
+        const userName = 'jane_doe1'
+        const accessKey = 'placeholder-secret'
+        const webdriverError = 'WebDriverError: Request timed out! Consider increasing the "connectionRetryTimeout" option.'
+        const caps = JSON.stringify({ capabilities: { alwaysMatch: { 'bstack:options': { userName, accessKey } } } })
+        const runnerError = `${webdriverError} when running "https://hub.browserstack.com/wd/hub/session" with method "POST" and args "${caps}"`
+        let reporter: DriverInitFailureReporter
+
+        const failedService = async (config: Record<string, unknown> = {}) => {
+            const svc = new BrowserstackService(
+                { testObservability: false } as never,
+                [] as never,
+                { user: userName, key: accessKey, framework: 'jasmine', hostname: 'hub.browserstack.com', connectionRetryTimeout: 1500, connectionRetryCount: 0, ...config } as never
+            )
+            await svc.beforeSession({} as never, {} as never)
+            return svc
+        }
+        const runnerEnd = (error?: string) => reporter.onRunnerEnd({ error } as RunnerStats)
+        const synchronised = () => vi.waitFor(() => expect(reporter.isSynchronised).toBe(true))
+
+        beforeEach(() => {
+            reporter = new DriverInitFailureReporter({})
+        })
+
+        afterEach(() => {
+            runnerEnd()
+        })
+
+        it('returns from after() without sending, then sends the real error from runner:end', async () => {
+            const svc = await failedService()
+            await realAfter.call(svc, 1)
+            expect(edsCalls()).toHaveLength(0)
+
+            runnerEnd(runnerError)
+            expect(reporter.isSynchronised).toBe(false)
+            await synchronised()
+
+            const events = edsCalls()
+            expect(events).toHaveLength(1)
+            expect(events[0].data).toMatchObject({ testhub_uuid: 'testhub-uuid-1', event_name: 'DriverInitFailure' })
+            expect(events[0].data.event_json).toMatchObject({
+                errorMessage: `[DriverInitError] ${webdriverError}`,
+                framework: 'WebdriverIO-jasmine',
+                worker: '1-0'
+            })
+        })
+
+        it('keeps the credentials in the webdriver error out of the event and the logs', async () => {
+            const logSpies = (['debug', 'info', 'warn', 'error'] as const)
+                .map((level) => vi.spyOn(bstackLogger.BStackLogger, level).mockImplementation(() => {}))
+            const svc = await failedService()
+            await realAfter.call(svc, 1)
+            runnerEnd(runnerError)
+            await synchronised()
+
+            const [, init] = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith('/send_sdk_events'))!
+            const eventJson = JSON.stringify(JSON.parse((init as RequestInit).body as string).data.event_json)
+            const logged = [...logSpies, bstackLoggerSpy, vi.mocked(log.info)]
+                .flatMap((spy) => spy.mock.calls.map((args) => args.map(String).join(' ')))
+                .join('\n')
+            for (const text of [eventJson, logged]) {
+                expect(text).not.toContain(accessKey)
+                expect(text).not.toContain(userName)
+            }
+            expect((init as RequestInit).body).not.toContain(accessKey)
+            expect(eventJson).not.toContain('when running')
+            logSpies.forEach((spy) => spy.mockRestore())
+        })
+
+        it.each([undefined, '', '   ', ` when running "https://hub/session" with method "POST" and args "${caps}"`])(
+            'falls back to the synthetic message when runner:end carries %j', async (error) => {
+                const svc = await failedService()
+                await realAfter.call(svc, 1)
+                runnerEnd(error)
+                await synchronised()
+
+                const events = edsCalls()
+                expect(events).toHaveLength(1)
+                expect(events[0].data.event_json.errorMessage)
+                    .toBe('[DriverInitError] WebdriverIO session could not be created (hostname=hub.browserstack.com, connectionRetryTimeout=1500ms, connectionRetryCount=0)')
+            })
+
+        it('sends exactly once across repeated after() calls and runner:end', async () => {
+            const svc = await failedService()
+            await realAfter.call(svc, 1)
+            await realAfter.call(svc, 1)
+            runnerEnd(runnerError)
+            runnerEnd(runnerError)
+            await synchronised()
+            await realAfter.call(svc, 1)
+
+            expect(edsCalls()).toHaveLength(1)
+        })
+
+        it.each([
+            [{ reporterSyncTimeout: 2000 }, 2],
+            [{ reporterSyncTimeout: 3000 }, 3],
+            [{}, 4]
+        ])('bounds the deferred send by %j', async (config, expectedAttempts) => {
+            const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0)
+            const svc = await failedService(config)
+            await realAfter.call(svc, 1)
+            vi.useFakeTimers()
+            vi.mocked(fetch).mockImplementation(() => Promise.resolve(new Response('', { status: 503 })))
+            const start = Date.now()
+            runnerEnd(runnerError)
+            for (let i = 0; i < 20 && !reporter.isSynchronised; i++) {
+                await vi.runAllTimersAsync()
+            }
+            const elapsed = Date.now() - start
+            randomSpy.mockRestore()
+
+            expect(reporter.isSynchronised).toBe(true)
+            expect(edsCalls()).toHaveLength(expectedAttempts)
+            expect(elapsed).toBeLessThan((config.reporterSyncTimeout ?? 5000) - 500)
+        })
+
+        it('holds no reporter sync and sends nothing on a healthy run', async () => {
+            const svc = await failedService()
+            await svc.before({} as never, [], browser as WebdriverIO.Browser)
+            await realAfter.call(svc, 0)
+            runnerEnd()
+
+            expect(reporter.isSynchronised).toBe(true)
+            expect(edsCalls()).toHaveLength(0)
+        })
     })
 })

@@ -466,3 +466,97 @@ describe('DriverInitFailure', () => {
         await expect(FunnelTestEvent.sendDriverInitFailure({ userName: 'user', accessKey: 'key', errorMessage: 'boom' })).resolves.toBeUndefined()
     })
 })
+
+describe('DriverInitFailure with the newSession error', () => {
+    const userName = 'jane_doe1'
+    const accessKey = 'placeholder-secret'
+    const caps = JSON.stringify({
+        capabilities: { alwaysMatch: { browserName: 'chrome', 'bstack:options': { userName, accessKey, buildName: 'nightly' } } }
+    })
+    const webdriverError = 'WebDriverError: Request timed out! Consider increasing the "connectionRetryTimeout" option.'
+    const runnerError = `${webdriverError} when running "https://hub.browserstack.com/wd/hub/session" with method "POST" and args "${caps}"`
+
+    beforeEach(() => {
+        process.env.BROWSERSTACK_TESTHUB_UUID = 'testhub-uuid-1'
+        vi.mocked(fetch).mockReturnValue(Promise.resolve(Response.json({})))
+    })
+
+    afterEach(() => {
+        delete process.env.BROWSERSTACK_TESTHUB_UUID
+        vi.mocked(fetch).mockReset()
+    })
+
+    it('cuts the request webdriver appends to its error', () => {
+        expect(FunnelTestEvent.stripWebDriverRequestDetails(runnerError)).toBe(webdriverError)
+        expect(FunnelTestEvent.stripWebDriverRequestDetails(webdriverError)).toBe(webdriverError)
+        expect(FunnelTestEvent.stripWebDriverRequestDetails('a when running "x" b when running "y"')).toBe('a')
+    })
+
+    it('keeps the capabilities credentials out of the request body and the debug log', async () => {
+        const debug = vi.spyOn(BStackLogger, 'debug').mockImplementation(() => {})
+        await FunnelTestEvent.sendDriverInitFailure({ userName, accessKey, framework: 'mocha', errorMessage: runnerError })
+
+        const body = vi.mocked(fetch).mock.calls[0][1]!.body as string
+        const logged = debug.mock.calls.map(([line]) => String(line)).join('\n')
+        for (const text of [JSON.stringify(JSON.parse(body).data.event_json), logged]) {
+            expect(text).not.toContain(accessKey)
+            expect(text).not.toContain(userName)
+            expect(text).not.toContain('bstack:options')
+        }
+        expect(body).not.toContain(accessKey)
+        expect(JSON.parse(body).data.event_json.errorMessage).toBe(`[DriverInitError] ${webdriverError}`)
+        debug.mockRestore()
+    })
+
+    it('still scrubs credentials left in front of the cut', () => {
+        const errorMessage = `proxy https://${userName}:${accessKey}@proxy.local rejected ${accessKey} when running "https://hub/session" with method "POST" and args "${caps}"`
+        const sent = FunnelTestEvent.buildDriverInitFailurePayload({ userName, accessKey, errorMessage }).data.event_json.errorMessage
+
+        expect(sent).toBe('[DriverInitError] proxy https://***@proxy.local rejected ***')
+    })
+
+    it.each([
+        [undefined, 4500],
+        [5000, 4500],
+        [3000, 2500],
+        [1200, 1000],
+        [0, 1000],
+        [60000, 10000],
+        [Number.NaN, 4500],
+        ['3000', 4500]
+    ])('derives the send deadline from reporterSyncTimeout %j as %i ms', (reporterSyncTimeout, expected) => {
+        expect(FunnelTestEvent.getDriverInitFailureDeadlineMs(reporterSyncTimeout)).toBe(expected)
+    })
+
+    it('stops resending once the given deadline is reached', async () => {
+        vi.useFakeTimers()
+        const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0)
+        vi.mocked(fetch).mockImplementation(() => Promise.resolve(new Response('', { status: 503 })))
+        const start = Date.now()
+        const sending = FunnelTestEvent.sendDriverInitFailure({ userName: 'user', accessKey: 'key', errorMessage: 'boom', deadlineMs: 1500 })
+        await vi.runAllTimersAsync()
+        await sending
+        const elapsed = Date.now() - start
+        randomSpy.mockRestore()
+        vi.useRealTimers()
+
+        expect(fetch).toHaveBeenCalledTimes(2)
+        expect(elapsed).toBeLessThanOrEqual(1500)
+    })
+
+    it('never extends the deadline beyond 10s', async () => {
+        vi.useFakeTimers()
+        const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(1)
+        vi.mocked(fetch).mockImplementation(() => new Promise<Response>((resolve) => setTimeout(() => resolve(new Response('', { status: 503 })), 4000)))
+        const start = Date.now()
+        const sending = FunnelTestEvent.sendDriverInitFailure({ userName: 'user', accessKey: 'key', errorMessage: 'boom', deadlineMs: 60000 })
+        await vi.runAllTimersAsync()
+        await sending
+        const elapsed = Date.now() - start
+        randomSpy.mockRestore()
+        vi.useRealTimers()
+
+        expect(fetch).toHaveBeenCalledTimes(2)
+        expect(elapsed).toBe(9500)
+    })
+})

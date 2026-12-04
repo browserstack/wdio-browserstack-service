@@ -15,7 +15,10 @@ import {
     DRIVER_INIT_FAILURE_SEND_TIMEOUT_MS,
     DRIVER_INIT_FAILURE_MAX_ATTEMPTS,
     DRIVER_INIT_FAILURE_RETRY_BASE_MS,
-    DRIVER_INIT_FAILURE_DEADLINE_MS
+    DRIVER_INIT_FAILURE_DEADLINE_MS,
+    DRIVER_INIT_FAILURE_MIN_DEADLINE_MS,
+    DRIVER_INIT_FAILURE_SYNC_MARGIN_MS,
+    DEFAULT_REPORTER_SYNC_TIMEOUT_MS
 } from '../constants.js'
 import { getDataFromWorkers } from '../data-store.js'
 import { getProductMap } from '../testHub/utils.js'
@@ -216,6 +219,23 @@ export interface DriverInitFailureDetails {
     accessKey?: string
     framework?: string
     errorMessage: string
+    deadlineMs?: number
+}
+
+const WEBDRIVER_REQUEST_DETAILS = ' when running "'
+
+// webdriver appends the failed request, whose capabilities carry the user's credentials
+export function stripWebDriverRequestDetails(message: string) {
+    const at = message.indexOf(WEBDRIVER_REQUEST_DETAILS)
+    return at === -1 ? message : message.slice(0, at)
+}
+
+// a send deferred to `runner:end` must settle before wdio stops waiting for reporters to sync
+export function getDriverInitFailureDeadlineMs(reporterSyncTimeout?: unknown) {
+    const syncTimeout = typeof reporterSyncTimeout === 'number' && Number.isFinite(reporterSyncTimeout)
+        ? reporterSyncTimeout
+        : DEFAULT_REPORTER_SYNC_TIMEOUT_MS
+    return Math.min(DRIVER_INIT_FAILURE_DEADLINE_MS, Math.max(DRIVER_INIT_FAILURE_MIN_DEADLINE_MS, syncTimeout - DRIVER_INIT_FAILURE_SYNC_MARGIN_MS))
 }
 
 function truncateToBytes(value: string, maxBytes: number) {
@@ -301,7 +321,7 @@ export function buildDriverInitFailurePayload(details: DriverInitFailureDetails)
                 arch: os.arch()
             },
             event_json: {
-                errorMessage: truncateToBytes(`[DriverInitError] ${scrubCredentials(truncateToBytes(details.errorMessage, SCRUB_INPUT_MAX_BYTES), details.userName, details.accessKey)}`, MAX_DRIVER_INIT_ERROR_BYTES),
+                errorMessage: truncateToBytes(`[DriverInitError] ${scrubCredentials(truncateToBytes(stripWebDriverRequestDetails(details.errorMessage), SCRUB_INPUT_MAX_BYTES), details.userName, details.accessKey)}`, MAX_DRIVER_INIT_ERROR_BYTES),
                 framework: details.framework ? WDIO_NAMING_PREFIX + details.framework : 'unknown',
                 driverType: 'webdriverio',
                 event: DRIVER_INIT_FAILURE_EVENT_TAG,
@@ -345,7 +365,7 @@ export async function sendDriverInitFailure(details: DriverInitFailureDetails): 
 
         // workers whose sessions fail together post at the same instant and EDS sheds the burst
         // with 429/503 before processing it; anything else may have landed, so it is not resent
-        const deadline = Date.now() + DRIVER_INIT_FAILURE_DEADLINE_MS
+        const deadline = Date.now() + Math.min(DRIVER_INIT_FAILURE_DEADLINE_MS, details.deadlineMs ?? DRIVER_INIT_FAILURE_DEADLINE_MS)
         let attempts = 0
         while (attempts < DRIVER_INIT_FAILURE_MAX_ATTEMPTS) {
             const remaining = deadline - Date.now()
