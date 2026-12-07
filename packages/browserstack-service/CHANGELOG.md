@@ -1,5 +1,11 @@
 # @wdio/browserstack-service
 
+## 8.56.4
+
+### Patch Changes
+
+- 3e82b92: - Upgraded the `tar` dependency to v7 to resolve security advisories.
+
 ## 8.56.3
 
 ### Patch Changes
