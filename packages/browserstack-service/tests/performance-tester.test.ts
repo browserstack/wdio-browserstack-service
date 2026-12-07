@@ -214,4 +214,26 @@ describe('PerformanceTester', function () {
             )
         })
     })
+    describe('uploadEventsData', () => {
+        const originalAccess = fsPromises.access
+        afterEach(() => {
+            fsPromises.access = originalAccess
+            vi.useRealTimers()
+            vi.unstubAllGlobals()
+        })
+
+        it('sends created_day as UTC ISO with microseconds and a UTC suffix', async () => {
+            vi.useFakeTimers({ now: new Date('2026-12-01T09:41:04.106Z'), toFake: ['Date'] })
+            fsPromises.access = vi.fn().mockRejectedValue(new Error('missing'))
+            const fetchMock = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }))
+            vi.stubGlobal('fetch', fetchMock)
+
+            await PerformanceTester.uploadEventsData()
+
+            expect(fetchMock).toHaveBeenCalledTimes(1)
+            const body = JSON.parse(fetchMock.mock.calls[0][1].body)
+            expect(body.data.event_name).toBe('SDKFeaturePerformance')
+            expect(body.data.created_day).toBe('2026-12-01T09:41:04.106000 UTC')
+        })
+    })
 })
