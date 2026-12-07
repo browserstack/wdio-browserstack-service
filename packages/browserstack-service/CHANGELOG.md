@@ -1,5 +1,12 @@
 # @wdio/browserstack-service
 
+## 10.1.0
+
+### Minor Changes
+
+- f6ebfb8: - Improved diagnostics when a test session fails to start.
+  - Fixed SDK telemetry events (`SDKFeaturePerformance`, `DriverInitFailure`) being recorded with day and month swapped on days 1–12 of the month.
+
 ## 10.0.2
 
 ### Patch Changes
