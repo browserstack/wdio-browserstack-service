@@ -1,5 +1,11 @@
 # @wdio/browserstack-service
 
+## 10.0.2
+
+### Patch Changes
+
+- eae1fe9: - Accessibility: `includeTagsInTestingScope` and `excludeTagsInTestingScope` now also apply to Mocha `before`, `beforeEach`, `afterEach` and `after` hooks, so commands run in the hooks of an out-of-scope test are no longer scanned.
+
 ## 10.0.1
 
 ### Patch Changes
