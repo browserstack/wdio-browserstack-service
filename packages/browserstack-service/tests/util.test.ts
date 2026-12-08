@@ -590,11 +590,13 @@ describe('SDK-6948 BROWSERSTACK_STAGING_ENV bsstag host recognition', () => {
         process.env.BROWSERSTACK_STAGING_ENV = 'k8s'
         expect(utils.isStagingEnvBsstagHost('hub-k8s.bsstag.com')).toBe(true)
         expect(getCloudProvider({ options: { hostname: 'hub-k8s.bsstag.com' } } as any)).toEqual('browserstack')
-        expect(getCloudProvider({
+        const multiremote: any = {
             isMultiremote: true,
             instances: ['browserA'],
-            browserA: { options: { hostname: 'hub-k8s.bsstag.com' } }
-        } as unknown as WebdriverIO.MultiRemoteBrowser)).toEqual('browserstack')
+            browserA: { options: { hostname: 'hub-k8s.bsstag.com' } },
+            getInstance: (name: string) => multiremote[name]
+        }
+        expect(getCloudProvider(multiremote as WebdriverIO.MultiRemoteBrowser)).toEqual('browserstack')
         expect(utils.isBrowserstackInfra(stagingConfig)).toBe(true)
     })
 
