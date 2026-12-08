@@ -1,5 +1,18 @@
 # @wdio/browserstack-service
 
+## 10.1.0
+
+### Minor Changes
+
+- f6ebfb8: - Improved diagnostics when a test session fails to start.
+  - Fixed SDK telemetry events (`SDKFeaturePerformance`, `DriverInitFailure`) being recorded with day and month swapped on days 1–12 of the month.
+
+## 10.0.2
+
+### Patch Changes
+
+- eae1fe9: - Accessibility: `includeTagsInTestingScope` and `excludeTagsInTestingScope` now also apply to Mocha `before`, `beforeEach`, `afterEach` and `after` hooks, so commands run in the hooks of an out-of-scope test are no longer scanned.
+
 ## 10.0.1
 
 ### Patch Changes
