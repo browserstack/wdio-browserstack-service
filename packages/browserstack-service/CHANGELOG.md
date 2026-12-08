@@ -1,5 +1,11 @@
 # @wdio/browserstack-service
 
+## 9.45.1
+
+### Patch Changes
+
+- 478c449: - Fixed a test being reported as timed out in Test Reporting & Analytics when it reloads the session mid-test and the `afterTest` hook writes console output.
+
 ## 9.45.0
 
 ### Minor Changes
