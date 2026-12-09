@@ -4,7 +4,7 @@ import type { SuiteStats, TestStats, RunnerStats, HookStats } from '@wdio/report
 import WDIOReporter from '@wdio/reporter'
 import type { Options, Frameworks } from '@wdio/types'
 import { BrowserstackCLI } from './cli/index.js'
-import { reportSkippedTest, resolveSpecFile } from './cli/skipReporter.js'
+import { enqueueReport, reportSkippedTest, resolveSpecFile } from './cli/skipReporter.js'
 import WdioJasmineTestFramework from './cli/frameworks/wdioJasmineTestFramework.js'
 import type { JasmineSuiteContext } from './cli/frameworks/wdioJasmineTestFramework.js'
 import { TestFrameworkState } from './cli/states/testFrameworkState.js'
@@ -27,7 +27,9 @@ import {
     getResolvedDeviceName,
     isObjectEmpty,
     generateHashCodeFromFields,
-    getTestTags
+    getTestTags,
+    getSessionBrowserVersion,
+    getSessionPlatformName
 } from './util.js'
 import { BStackLogger } from './bstackLogger.js'
 import type { Capabilities } from '@wdio/types'
@@ -178,6 +180,42 @@ class _TestReporter extends WDIOReporter {
         default:
             return false
         }
+    }
+
+    /**
+     * SDK-7843: mocha emits `fail` for a timed-out test while its body and wdio's `afterTest` are
+     * still pending, and with `bail` (or on the worker's last test) `after()` runs before that
+     * `afterTest`. On the CLI flow, send the test's finish now, with mocha's own result, so it is
+     * recorded before the session status is marked. The CLI framework reports each test once, so
+     * this is dropped for a normal failure, which afterTest has already reported.
+     */
+    async onTestFail(testStats: TestStats) {
+        if (this._config?.framework !== 'mocha' || !BrowserstackCLI.getInstance().isRunning()) {
+            return
+        }
+        const framework = BrowserstackCLI.getInstance().getTestFramework()
+        if (!framework) {
+            return
+        }
+        // `retries` is this test's retry count so far, i.e. the attempt mocha just failed
+        const attempts = testStats.retries ?? 0
+        const stats = testStats as TestStats & { parent?: string, file?: string }
+        const test = { title: stats.title, parent: stats.parent, fullTitle: stats.fullTitle, file: stats.file, _currentRetry: attempts } as unknown as Frameworks.Test
+        const result: Frameworks.TestResult = {
+            passed: false,
+            error: testStats.error,
+            duration: testStats._duration,
+            retries: { attempts, limit: attempts },
+            exception: testStats.error?.message ?? '',
+            status: 'failed'
+        }
+        // pin now, in mocha's `fail` event: the queued report can run after mocha starts the next test
+        framework.pinFailedAttempt(test)
+        // wdio does not await reporter callbacks: queue it on the skip-report chain, which after() drains
+        await enqueueReport(async () => {
+            await framework.trackEvent(TestFrameworkState.LOG_REPORT, HookState.POST, { test, result, fromMochaFail: true })
+            await framework.trackEvent(TestFrameworkState.TEST, HookState.POST, { test, result, fromMochaFail: true })
+        }, `failed test '${stats.title}'`)
     }
 
     async onTestEnd(testStats: TestStats) {
@@ -390,17 +428,20 @@ class _TestReporter extends WDIOReporter {
             // second (regex/input-cap fallback) so the resolver never has to
             // fall back to `this._capabilities` (negotiated runner caps,
             // which may omit bstack:options).
-            const liveBrowserCaps = (globalThis as unknown as {
-                browser?: { capabilities?: WebdriverIO.Capabilities }
-            })?.browser?.capabilities
+            const liveBrowser = (globalThis as unknown as {
+                browser?: { capabilities?: WebdriverIO.Capabilities, requestedCapabilities?: WebdriverIO.Capabilities }
+            })?.browser
+            const liveBrowserCaps = liveBrowser?.capabilities
             /* istanbul ignore next */
             testData.integrations[cloudProvider] = {
                 capabilities: this._capabilities,
                 session_id: (ltsActive && ltsSessionId) ? ltsSessionId : this._sessionId,
                 browser: this._capabilities?.browserName,
-                browser_version: this._capabilities?.browserVersion,
-                platform: this._capabilities?.platformName,
-                platform_version: getPlatformVersion(this._capabilities, this._userCaps as WebdriverIO.Capabilities),
+                browser_version: getSessionBrowserVersion(this._capabilities),
+                platform: getSessionPlatformName(this._capabilities),
+                // a JSONWP session reports no OS version, and _userCaps may already hold the session caps
+                platform_version: getPlatformVersion(this._capabilities, this._userCaps as WebdriverIO.Capabilities)
+                    ?? getPlatformVersion(undefined as unknown as WebdriverIO.Capabilities, liveBrowser?.requestedCapabilities as WebdriverIO.Capabilities),
                 device: getResolvedDeviceName(liveBrowserCaps, this._userCaps as WebdriverIO.Capabilities),
                 ...(ltsActive ? { product: 'loadTesting' } : {})
             }

@@ -1,3 +1,5 @@
+import type { Frameworks } from '@wdio/types'
+
 import { CLIUtils } from '../cliUtils.js'
 import { eventDispatcher } from '../eventDispatcher.js'
 import { BStackLogger as logger } from '../cliLogger.js'
@@ -85,6 +87,21 @@ export default class TestFramework {
     }
 
     /**
+   * Pin a test the reporter's `fail` is about to report to the test run it belongs to, before
+   * that report is queued.
+   * @param {Frameworks.Test} _test
+   */
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    pinFailedAttempt(_test: Frameworks.Test): void {}
+
+    /**
+   * Wait for test finishes that are still being reported. A module calls this before it reads the
+   * final results of the run (session status, the last deferred test finish).
+   * @returns {Promise<void>}
+   */
+    async settleTestFinishes(): Promise<void> {}
+
+    /**
    * run test hooks
    * @param {TestFrameworkInstance} instance
    * @param {TestFrameworkState} testFrameworkState
@@ -103,10 +120,11 @@ export default class TestFramework {
    * @param {TestFrameworkState} testFrameworkState
    * @param {HookState} hookState
    * @param {*} callback
+   * @param {boolean} prepend - Run before observers already registered for this event
    * @returns {void}
    */
-    static registerObserver(testFrameworkState: State, hookState: State, callback: Function) {
-        eventDispatcher.registerObserver(CLIUtils.getHookRegistryKey(testFrameworkState, hookState), callback)
+    static registerObserver(testFrameworkState: State, hookState: State, callback: Function, prepend = false) {
+        eventDispatcher.registerObserver(CLIUtils.getHookRegistryKey(testFrameworkState, hookState), callback, prepend)
     }
 
     /**

@@ -31,13 +31,20 @@ vi.mock('../../../src/scripts/accessibility-scripts.js', () => ({
 vi.mock('../../../src/util.js', () => ({
     validateCapsWithA11y: vi.fn().mockReturnValue(true),
     validateCapsWithAppA11y: vi.fn().mockReturnValue(true),
+    validateCapsWithNonBstackA11y: vi.fn().mockReturnValue(true),
     shouldScanTestForAccessibility: vi.fn().mockReturnValue(true),
     getAppA11yResults: vi.fn().mockResolvedValue([]),
     getAppA11yResultsSummary: vi.fn().mockResolvedValue({}),
     _getParamsForAppAccessibility: vi.fn().mockReturnValue('{}'),
     formatString: vi.fn().mockReturnValue('formatted-script'),
     o11yClassErrorHandler: vi.fn().mockImplementation((cls) => cls),
-    isBrowserstackSession: vi.fn().mockReturnValue(true)
+    isBrowserstackSession: vi.fn().mockReturnValue(true),
+    getMobileA11yScriptArgs: vi.fn().mockReturnValue({}),
+    getMobileResultsArg: vi.fn().mockReturnValue(undefined),
+    logRejectedMobileSave: vi.fn(),
+    setMobileA11yScriptTimeout: vi.fn(),
+    isBeforeFirstMobileNavigation: vi.fn().mockReturnValue(false),
+    isFirstNavigation: vi.fn().mockReturnValue(false)
 }))
 
 vi.mock('../../../src/cli/grpcClient.js', () => ({
@@ -52,7 +59,7 @@ vi.mock('../../../src/cli/grpcClient.js', () => ({
 }))
 
 import AccessibilityModule from '../../../src/cli/modules/accessibilityModule.js'
-import { validateCapsWithA11y, validateCapsWithAppA11y, _getParamsForAppAccessibility, shouldScanTestForAccessibility } from '../../../src/util.js'
+import { validateCapsWithA11y, validateCapsWithAppA11y, validateCapsWithNonBstackA11y, _getParamsForAppAccessibility, shouldScanTestForAccessibility, isFirstNavigation, getMobileA11yScriptArgs, getMobileResultsArg, logRejectedMobileSave, setMobileA11yScriptTimeout, isBeforeFirstMobileNavigation } from '../../../src/util.js'
 import accessibilityScripts from '../../../src/scripts/accessibility-scripts.js'
 import TestFramework from '../../../src/cli/frameworks/testFramework.js'
 import AutomationFramework from '../../../src/cli/frameworks/automationFramework.js'
@@ -240,6 +247,16 @@ describe('AccessibilityModule', () => {
             expect(_getParamsForAppAccessibility).toHaveBeenCalledWith('click', undefined, null, true)
         })
 
+        it('marks a web scan with no hook run and no test as a global-hook scan', async () => {
+            withA11yCaps()
+            accessibilityModule.isAppAccessibility = false
+            await accessibilityModule.onBeforeExecute()
+
+            await fireWrappedCommand()
+
+            expect(getMobileA11yScriptArgs).toHaveBeenCalledWith(true)
+        })
+
         it('keeps the test run uuid once a framework hook is running', async () => {
             withA11yCaps()
             accessibilityModule.isAppAccessibility = true
@@ -254,6 +271,88 @@ describe('AccessibilityModule', () => {
             expect(call?.[3]).toBe(false)
         })
 
+        it('scans before the first url of an app session', async () => {
+            withA11yCaps()
+            accessibilityModule.isAppAccessibility = true
+            await accessibilityModule.onBeforeExecute()
+            vi.mocked(isFirstNavigation).mockReturnValueOnce(true)
+            const orig = vi.fn().mockResolvedValue('ok')
+
+            await (accessibilityModule as any).commandWrapper({ name: 'url', class: 'Browser' }, orig, 'myapp://home')
+
+            expect(isFirstNavigation).not.toHaveBeenCalled()
+            expect(orig).toHaveBeenCalled()
+            expect(_getParamsForAppAccessibility).toHaveBeenCalledWith('url', undefined, null, true)
+        })
+
+        it('records the first url even while scanning is off, and scans a later url', async () => {
+            withA11yCaps()
+            await accessibilityModule.onBeforeExecute()
+            const fireUrl = () => (accessibilityModule as any).commandWrapper({ name: 'url', class: 'Browser' }, vi.fn().mockResolvedValue('ok'), 'https://example.com')
+
+            accessibilityModule.accessibilityMap.set('session-w', false)
+            await fireUrl()
+            expect(isFirstNavigation).toHaveBeenCalledWith('session-w', 'url')
+            expect(mockBrowser.executeAsync).not.toHaveBeenCalled()
+
+            accessibilityModule.accessibilityMap.set('session-w', true)
+            await fireUrl()
+            expect(mockBrowser.executeAsync).toHaveBeenCalledWith(expect.anything(), { method: 'url' })
+        })
+
+        it('skips the first url and scans a later one on desktop web', async () => {
+            withA11yCaps()
+            await accessibilityModule.onBeforeExecute()
+            const fireUrl = () => (accessibilityModule as any).commandWrapper({ name: 'url', class: 'Browser' }, vi.fn().mockResolvedValue('ok'), 'https://example.com')
+
+            vi.mocked(isFirstNavigation).mockReturnValueOnce(true)
+            await fireUrl()
+            expect(mockBrowser.executeAsync).not.toHaveBeenCalled()
+
+            await fireUrl()
+            expect(mockBrowser.executeAsync).toHaveBeenCalledWith(expect.anything(), { method: 'url' })
+        })
+
+        it('records a mobile session\'s first url even when the first-navigation skip applies', async () => {
+            withA11yCaps()
+            await accessibilityModule.onBeforeExecute()
+            vi.mocked(isFirstNavigation).mockReturnValueOnce(true)
+
+            await (accessibilityModule as any).commandWrapper({ name: 'url', class: 'Browser' }, vi.fn().mockResolvedValue('ok'), 'https://example.com')
+
+            expect(isBeforeFirstMobileNavigation).toHaveBeenCalledWith('url')
+            expect(mockBrowser.executeAsync).not.toHaveBeenCalled()
+        })
+
+        it('passes ms:edgeOptions to the caps check when goog:chromeOptions is absent', async () => {
+            const edgeOptions = { args: ['--headless=new'] }
+            withA11yCaps().mockImplementation((instance, key) => {
+                if (key === 'input_capabilities') {
+                    return { browserName: 'MicrosoftEdge', 'ms:edgeOptions': edgeOptions }
+                }
+                if (key === 'capabilities') {
+                    return { browserName: 'MicrosoftEdge' }
+                }
+                return 'session-w'
+            })
+
+            await accessibilityModule.onBeforeExecute()
+
+            expect(validateCapsWithA11y).toHaveBeenCalledWith(undefined, expect.objectContaining({ browser_name: 'MicrosoftEdge' }), edgeOptions)
+        })
+
+        it('uses the non-BrowserStack caps check off BrowserStack, so Edge stays off', async () => {
+            withA11yCaps().mockImplementation((instance, key) => key === 'capabilities' ? { browserName: 'MicrosoftEdge' } : 'session-w')
+            vi.mocked(validateCapsWithNonBstackA11y).mockReturnValue(false)
+            accessibilityModule.isNonBstackA11y = true
+
+            await accessibilityModule.onBeforeExecute()
+
+            expect(validateCapsWithNonBstackA11y).toHaveBeenCalledWith('MicrosoftEdge', 'latest')
+            expect(validateCapsWithA11y).not.toHaveBeenCalled()
+            expect(accessibilityModule.accessibility).toBe(false)
+        })
+
         it('skips the scan once the session is gone, instead of logging a failure', async () => {
             withA11yCaps()
             await accessibilityModule.onBeforeExecute()
@@ -264,6 +363,20 @@ describe('AccessibilityModule', () => {
 
             // the command still runs; only the scan is skipped
             expect(orig).toHaveBeenCalled()
+            expect(_getParamsForAppAccessibility).not.toHaveBeenCalled()
+        })
+
+        it('skips the scan before a mobile session first navigates, but still runs the command', async () => {
+            withA11yCaps()
+            accessibilityModule.isAppAccessibility = true
+            await accessibilityModule.onBeforeExecute()
+            vi.mocked(isBeforeFirstMobileNavigation).mockReturnValue(true)
+            const orig = vi.fn().mockResolvedValue('ok')
+
+            await (accessibilityModule as any).commandWrapper({ name: 'url', class: 'Browser' }, orig, 'https://example.com')
+
+            expect(isBeforeFirstMobileNavigation).toHaveBeenCalledWith('url')
+            expect(orig).toHaveBeenCalledWith('https://example.com')
             expect(_getParamsForAppAccessibility).not.toHaveBeenCalled()
         })
 
@@ -337,6 +450,13 @@ describe('AccessibilityModule', () => {
             // Verify that onBeforeExecute completes without error
             // The actual browser patching happens on the object returned by AutomationFramework.getDriver
             expect(vi.mocked(AutomationFramework.getDriver)).toHaveBeenCalled()
+        })
+
+        it('sets the mobile script timeout after validating caps', async () => {
+            await accessibilityModule.onBeforeExecute()
+
+            expect(validateCapsWithA11y).toHaveBeenCalled()
+            expect(setMobileA11yScriptTimeout).toHaveBeenCalledWith(mockBrowser)
         })
 
         it('should return early when no automation instance found', async () => {
@@ -422,6 +542,62 @@ describe('AccessibilityModule', () => {
 
             expect(accessibilityModule.accessibilityMap.get('session-after-reload')).toBe(false)
             expect(accessibilityModule.accessibilityMap.has('session-before-reload')).toBe(false)
+        })
+    })
+
+    describe('setTestAccessibility', () => {
+        const world = { pickle: { tags: [{ name: '@accessibility' }] } }
+
+        beforeEach(() => {
+            accessibilityModule.accessibility = true
+            accessibilityModule.autoScanning = true
+        })
+
+        it('should be prepended to TEST/PRE so TestRunStarted carries the verdict', () => {
+            expect(TestFramework.registerObserver).toHaveBeenCalledWith(
+                TestFrameworkState.TEST,
+                HookState.PRE,
+                expect.any(Function),
+                true
+            )
+        })
+
+        it('should mark an in-scope test as an accessibility test', () => {
+            vi.mocked(shouldScanTestForAccessibility).mockReturnValue(true)
+            accessibilityModule.setTestAccessibility({ instance: mockTestInstance, test: { title: 'Homepage' }, suiteTitle: 'Feature', world })
+
+            expect(shouldScanTestForAccessibility).toHaveBeenCalledWith('Feature', 'Homepage', {}, world, true)
+            expect(TestFramework.setState).toHaveBeenCalledWith(mockTestInstance, 'test_accessibility', true)
+        })
+
+        it('should mark an out-of-scope test as not an accessibility test', () => {
+            vi.mocked(shouldScanTestForAccessibility).mockReturnValue(false)
+            accessibilityModule.setTestAccessibility({ instance: mockTestInstance, test: { title: 'Basket' }, suiteTitle: 'Feature', world })
+
+            expect(TestFramework.setState).toHaveBeenCalledWith(mockTestInstance, 'test_accessibility', false)
+        })
+
+        it('should keep an in-scope test as an accessibility test when auto-scanning is off', () => {
+            vi.mocked(shouldScanTestForAccessibility).mockReturnValue(true)
+            accessibilityModule.autoScanning = false
+            accessibilityModule.setTestAccessibility({ instance: mockTestInstance, test: { title: 'Homepage' } })
+
+            expect(TestFramework.setState).toHaveBeenCalledWith(mockTestInstance, 'test_accessibility', true)
+        })
+
+        it('should mark no test when the platform does not support accessibility', () => {
+            vi.mocked(shouldScanTestForAccessibility).mockReturnValue(true)
+            accessibilityModule.accessibility = false
+            accessibilityModule.setTestAccessibility({ instance: mockTestInstance, test: { title: 'Homepage' } })
+
+            expect(TestFramework.setState).toHaveBeenCalledWith(mockTestInstance, 'test_accessibility', false)
+        })
+
+        it('should use the 3-arg title match for mocha', () => {
+            vi.mocked(shouldScanTestForAccessibility).mockReturnValue(true)
+            accessibilityModule.setTestAccessibility({ instance: mockTestInstance, test: { title: 'logs in' }, suiteTitle: 'Login' })
+
+            expect(shouldScanTestForAccessibility).toHaveBeenCalledWith('Login', 'logs in', {}, undefined, false)
         })
     })
 
@@ -541,6 +717,41 @@ describe('AccessibilityModule', () => {
                 'mock-perform-scan-script',
                 { method: commandName }
             )
+        })
+    })
+
+    describe('mobile sessions', () => {
+        const mobileArgs = { is_mobile_session: true, thTestRunUuid: 'run-uuid' }
+
+        beforeEach(() => {
+            accessibilityModule.accessibility = true
+            accessibilityModule.isAppAccessibility = false
+            vi.mocked(getMobileA11yScriptArgs).mockReturnValue(mobileArgs)
+            vi.mocked(getMobileResultsArg).mockReturnValue(mobileArgs)
+        })
+
+        it('passes the mobile args to the scan script', async () => {
+            await (accessibilityModule as any).performScanCli(mockBrowser, 'click')
+
+            expect(mockBrowser.executeAsync).toHaveBeenCalledWith('mock-perform-scan-script', { method: 'click', ...mobileArgs })
+        })
+
+        it('passes the mobile args to the results and summary scripts', async () => {
+            await accessibilityModule.getA11yResults(mockBrowser)
+            await accessibilityModule.getA11yResultsSummary(mockBrowser)
+
+            expect(mockBrowser.executeAsync).toHaveBeenCalledWith('mock-get-results-script', mobileArgs)
+            expect(mockBrowser.executeAsync).toHaveBeenCalledWith('mock-get-results-summary-script', mobileArgs)
+        })
+
+        it('saves with the mobile args and checks the save result', async () => {
+            const saveResult = { success: false, msg: 'No intermediate results found for mobile session' }
+            mockBrowser.executeAsync.mockResolvedValue(saveResult)
+
+            await (accessibilityModule as any).sendTestStopEvent(mockBrowser, { thTestRunUuid: 'run-uuid' })
+
+            expect(mockBrowser.executeAsync).toHaveBeenCalledWith('mock-save-test-results-script', expect.objectContaining(mobileArgs))
+            expect(logRejectedMobileSave).toHaveBeenCalledWith(saveResult)
         })
     })
 
@@ -724,6 +935,7 @@ describe('AccessibilityModule', () => {
 
         it('captures the hook run uuid and opens the scan gate at hook start', async () => {
             mockInstanceState('WebdriverIO-mocha')
+            vi.mocked(shouldScanTestForAccessibility).mockReturnValue(true)
 
             await accessibilityModule.onHookStart({ instance: mockTestInstance } as any)
 
@@ -747,10 +959,46 @@ describe('AccessibilityModule', () => {
 
         it('re-opens a closed gate for mocha — the opposite answer on the same input', async () => {
             mockInstanceState('WebdriverIO-mocha')
+            vi.mocked(shouldScanTestForAccessibility).mockReturnValue(true)
             accessibilityModule.accessibilityMap.set(12345, false)
 
             await accessibilityModule.onHookStart({ instance: mockTestInstance } as any)
 
+            expect(accessibilityModule.accessibilityMap.get(12345)).toBe(true)
+        })
+
+        // SDK-8295: a hook's scans are attributed to the test it wraps, so a hook wrapping an
+        // out-of-scope test must not re-open the gate onBeforeTest closed.
+        it.each([
+            ['before each', 'should search'],
+            ['before all', 'should search'],
+            ['after each', 'should search'],
+            ['after all', 'should search']
+        ])('keeps the gate closed in a "%s" hook wrapping an out-of-scope test', async (kind, testTitle) => {
+            mockInstanceState('WebdriverIO-mocha')
+            vi.mocked(shouldScanTestForAccessibility).mockReturnValue(false)
+            accessibilityModule.accessibilityMap.set(12345, false)
+            const options = { includeTagsInTestingScope: ['a11y'], excludeTagsInTestingScope: ['search'] }
+            accessibilityModule.config = { accessibilityOptions: options }
+            const hook = {
+                title: `"${kind}" hook: wrappedHook for "${testTitle}"`,
+                parent: 'Hook Suite',
+                ctx: { currentTest: { title: testTitle, parent: { title: 'Wrapping Suite @a11y' } } }
+            }
+
+            await accessibilityModule.onHookStart({ instance: mockTestInstance, test: hook } as any)
+
+            expect(shouldScanTestForAccessibility).toHaveBeenCalledWith('Wrapping Suite @a11y', testTitle, options)
+            expect(accessibilityModule.accessibilityMap.get(12345)).toBe(false)
+        })
+
+        it('matches on the suite title alone when the hook wraps no test', async () => {
+            mockInstanceState('WebdriverIO-mocha')
+            vi.mocked(shouldScanTestForAccessibility).mockReturnValue(true)
+
+            await accessibilityModule.onHookStart({ instance: mockTestInstance, test: { title: '"before all" hook', parent: 'Outer @a11y' } } as any)
+
+            expect(shouldScanTestForAccessibility).toHaveBeenCalledWith('Outer @a11y', '', {})
             expect(accessibilityModule.accessibilityMap.get(12345)).toBe(true)
         })
 

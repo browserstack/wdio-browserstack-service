@@ -1,6 +1,6 @@
 {
   "name": "@wdio/browserstack-service",
-  "version": "9.39.4",
+  "version": "9.45.1",
   "description": "WebdriverIO service for better Browserstack integration",
   "author": "BrowserStack <support@browserstack.com>",
   "homepage": "https://github.com/browserstack/wdio-browserstack-service",
@@ -53,7 +53,6 @@
     "prepack": "npm run build"
   },
   "dependencies": {
-    "@browserstack/ai-sdk-node": "1.5.17",
     "@bufbuild/protobuf": "^2.5.2",
     "@grpc/grpc-js": "~1.13.5",
     "@percy/appium-app": "^2.0.9",
@@ -97,6 +96,7 @@
     "webdriverio": "^9.0.0"
   },
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "tag": "v9"
   }
 }

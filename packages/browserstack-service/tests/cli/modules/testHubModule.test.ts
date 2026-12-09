@@ -235,7 +235,7 @@ describe('TestHubModule', () => {
 
             await testHubModule.onAllTestEvents(mockArgs)
 
-            expect(sendTestFrameworkEventSpy).toHaveBeenCalledWith(mockArgs)
+            expect(sendTestFrameworkEventSpy).toHaveBeenCalledWith(mockArgs, { testFrameworkState: 'TEST', testHookState: 'PRE' })
         })
 
         it('should skip events marked skipTestHub', async () => {
@@ -261,7 +261,7 @@ describe('TestHubModule', () => {
 
             await testHubModule.onAllTestEvents(mockArgs)
 
-            expect(sendTestFrameworkEventSpy).toHaveBeenCalledWith(mockArgs)
+            expect(sendTestFrameworkEventSpy).toHaveBeenCalledWith(mockArgs, { testFrameworkState: 'TEST', testHookState: 'PRE' })
         })
     })
 

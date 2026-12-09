@@ -10,7 +10,7 @@ import { AutomationFrameworkState } from '../states/automationFrameworkState.js'
 import { HookState } from '../states/hookState.js'
 import type { Command } from '../../scripts/accessibility-scripts.js'
 import accessibilityScripts from '../../scripts/accessibility-scripts.js'
-import { _getParamsForAppAccessibility, formatString, getAppA11yResults, getAppA11yResultsSummary, shouldScanTestForAccessibility, validateCapsWithA11y, validateCapsWithAppA11y, isBrowserstackSession } from '../../util.js'
+import { _getParamsForAppAccessibility, formatString, getAppA11yResults, getAppA11yResultsSummary, shouldScanTestForAccessibility, validateCapsWithA11y, validateCapsWithAppA11y, validateCapsWithNonBstackA11y, isBrowserstackSession, isFirstNavigation, getMobileA11yScriptArgs, getMobileResultsArg, logRejectedMobileSave, setMobileA11yScriptTimeout, isBeforeFirstMobileNavigation } from '../../util.js'
 import { AutomationFrameworkConstants } from '../frameworks/constants/automationFrameworkConstants.js'
 import util from 'node:util'
 import type { Accessibility } from '../../grpc/index.js'
@@ -47,6 +47,8 @@ export default class AccessibilityModule extends BaseModule {
         this.name = 'AccessibilityModule'
         this.accessibilityConfig = accessibilityConfig
         AutomationFramework.registerObserver(AutomationFrameworkState.CREATE, HookState.POST, this.onBeforeExecute.bind(this))
+        // Prepended so the verdict is on the instance before TestHubModule serializes TestRunStarted.
+        TestFramework.registerObserver(TestFrameworkState.TEST, HookState.PRE, this.setTestAccessibility.bind(this), true)
         TestFramework.registerObserver(TestFrameworkState.TEST, HookState.PRE, this.onBeforeTest.bind(this))
         TestFramework.registerObserver(TestFrameworkState.TEST, HookState.POST, this.onAfterTest.bind(this))
         // Track the hook window for every hook state the framework supports. PRE captures the
@@ -97,11 +99,27 @@ export default class AccessibilityModule extends BaseModule {
             const frameworkName = String(TestFramework.getState(testInstance, TestFrameworkConstants.KEY_TEST_FRAMEWORK_NAME) || '')
             const isMocha = frameworkName.toLowerCase().includes('mocha')
             if (this.autoScanning && isMocha && sessionId) {
-                this.accessibilityMap.set(sessionId, true)
+                this.accessibilityMap.set(sessionId, this.shouldScanHook(args.test))
             }
         } catch (error) {
             this.logger.error(`Exception in accessibility onHookStart: ${error}`)
         }
+    }
+
+    /**
+     * A hook's scans are reconciled onto the test it wraps, so the hook takes that test's
+     * include/exclude verdict. Mocha sets ctx.currentTest for every hook type (first test for
+     * `before all`, last for `after all`); without one, only the suite title can be matched.
+     */
+    private shouldScanHook(hook: unknown): boolean {
+        const runnable = (hook && typeof hook === 'object' ? hook : {}) as {
+            parent?: unknown
+            ctx?: { currentTest?: { title?: string, parent?: { title?: string } } }
+        }
+        const wrappedTest = runnable.ctx?.currentTest
+        const suiteTitle = wrappedTest?.parent?.title ?? (typeof runnable.parent === 'string' ? runnable.parent : '')
+        const accessibilityOptions = this.config.accessibilityOptions as Record<string, string> | undefined
+        return Boolean(shouldScanTestForAccessibility(suiteTitle, wrappedTest?.title || '', accessibilityOptions))
     }
 
     async onHookEnd() {
@@ -183,6 +201,7 @@ export default class AccessibilityModule extends BaseModule {
                 browser_version: browserCaps?.browserVersion || 'latest',
                 platform_name: browserCaps?.platformName,
                 platform_version: this.getCapability(browserCaps, 'appium:platformVersion', 'platformVersion'),
+                os_version: this.getCapability(inputCaps, 'osVersion', 'os_version'),
             }
 
             // App Automate sessions must run the app-accessibility flow, not the
@@ -195,10 +214,13 @@ export default class AccessibilityModule extends BaseModule {
 
             if (this.isAppAccessibility) {
                 this.accessibility = validateCapsWithAppA11y(platformA11yMeta)
+            } else if (this.isNonBstackA11y) {
+                this.accessibility = validateCapsWithNonBstackA11y(platformA11yMeta.browser_name, platformA11yMeta.browser_version)
             } else {
                 const device = this.getCapability(inputCaps, 'deviceName')
-                const chromeOptions = this.getCapability(inputCaps, 'goog:chromeOptions')
+                const chromeOptions = this.getCapability(inputCaps, 'goog:chromeOptions') || this.getCapability(inputCaps, 'ms:edgeOptions', 'ms:edgeOptions')
                 this.accessibility = validateCapsWithA11y(device, platformA11yMeta, chromeOptions)
+                await setMobileA11yScriptTimeout(browser)
             }
 
             //patching getA11yResultsSummary
@@ -292,6 +314,10 @@ export default class AccessibilityModule extends BaseModule {
         try {
             const autoInstance: AutomationFrameworkInstance = AutomationFramework.getTrackedInstance()
             const sessionId = AutomationFramework.getState(autoInstance, AutomationFrameworkConstants.KEY_FRAMEWORK_SESSION_ID)
+            // Recorded before the gate check, so a first url issued while scanning is off still counts.
+            // App sessions start on the app's own screen, not a browser start page, so they keep that scan.
+            const firstNavigation = !this.isAppAccessibility && isFirstNavigation(sessionId as string | undefined, command.name)
+            const beforeFirstMobileNavigation = isBeforeFirstMobileNavigation(command.name)
             // Check if accessibility is still enabled for this session
             if (sessionId && this.accessibilityMap.get(sessionId)) {
                 const browser = AutomationFramework.getDriver(autoInstance) as WebdriverIO.Browser
@@ -306,9 +332,12 @@ export default class AccessibilityModule extends BaseModule {
                 }
 
                 // Perform accessibility scan before command if script is available
-                if (
-                    !command.name.includes('execute') ||
-                    !this.shouldPatchExecuteScript(args.length ? args[0] as string : null)
+                if (beforeFirstMobileNavigation) {
+                    this.logger.debug(`Skipping accessibility scan before the test's first navigation (${command.name})`)
+                } else if (
+                    (!command.name.includes('execute') ||
+                    !this.shouldPatchExecuteScript(args.length ? args[0] as string : null)) &&
+                    !firstNavigation
                 ) {
                     try {
                         // Parentless only before the framework has started anything: no hook run
@@ -334,13 +363,45 @@ export default class AccessibilityModule extends BaseModule {
         }
     }
 
+    /**
+     * Per-test product_map.accessibility: only tests in the include/exclude tag scope are
+     * accessibility tests. Auto-scanning is left out so tests scanned manually keep their row.
+     * The binary falls back to its platform check when this is absent, which marks every test.
+     */
+    setTestAccessibility(args: Record<string, unknown>) {
+        try {
+            const testInstance = (args.instance as TestFrameworkInstance) || TestFramework.getTrackedInstance()
+            if (!testInstance) {
+                return
+            }
+            TestFramework.setState(testInstance, TestFrameworkConstants.KEY_TEST_ACCESSIBILITY, this.isTestInScope(args))
+        } catch (error) {
+            this.logger.error(`setTestAccessibility: ${error}`)
+        }
+    }
+
+    /** jasmine specs carry their name in `description` (`title` is unset), as on the classic handler */
+    private static testTitle(args: Record<string, unknown>): string | undefined {
+        const test = (args.test && typeof args.test === 'object' ? args.test as { title?: string, description?: string } : {}) || {}
+        return test.title ?? test.description
+    }
+
+    private isTestInScope(args: Record<string, unknown>): boolean {
+        const suiteTitle = (typeof args.suiteTitle === 'string' ? args.suiteTitle : '') || ''
+        // Cucumber filters scans by gherkin tag, which needs the world object and the 6-arg
+        // form of shouldScanTestForAccessibility; the 3-arg form matches include/exclude tags
+        // against the test title instead and so silently scans every scenario. `args.world` is
+        // only ever populated on the cucumber path, so mocha and jasmine keep the exact 3-arg
+        // behaviour — both extra args arrive undefined/false and the tag branch is not taken.
+        const world = args.world as { [key: string]: unknown } | undefined
+        return Boolean(this.accessibility &&
+            shouldScanTestForAccessibility(suiteTitle, AccessibilityModule.testTitle(args) || '', this.config.accessibilityOptions as Record<string, string> | undefined, world, Boolean(world)))
+    }
+
     async onBeforeTest(args: Record<string, unknown>) {
         try {
             this.logger.debug('Accessibility before test hook. Starting accessibility scan for this test case.')
-            const suiteTitle = (typeof args.suiteTitle === 'string' ? args.suiteTitle : '') || ''
-            const test = (args.test && typeof args.test === 'object' ? args.test as { title?: string, description?: string } : {}) || {}
-            // jasmine specs carry their name in `description` (`title` is unset), as on the classic handler
-            const testTitle = test.title ?? test.description
+            const testTitle = AccessibilityModule.testTitle(args)
 
             this.currentTestName = testTitle || null
             this.testContextSeen = true
@@ -348,14 +409,7 @@ export default class AccessibilityModule extends BaseModule {
             const testInstance: TestFrameworkInstance = TestFramework.getTrackedInstance()
 
             const sessionId = AutomationFramework.getState(autoInstance, AutomationFrameworkConstants.KEY_FRAMEWORK_SESSION_ID)
-            const accessibilityOptions = this.config.accessibilityOptions
-            // Cucumber filters scans by gherkin tag, which needs the world object and the 6-arg
-            // form of shouldScanTestForAccessibility; the 3-arg form matches include/exclude tags
-            // against the test title instead and so silently scans every scenario. `args.world` is
-            // only ever populated on the cucumber path, so mocha and jasmine keep the exact 3-arg
-            // behaviour — both extra args arrive undefined/false and the tag branch is not taken.
-            const world = args.world as { [key: string]: unknown } | undefined
-            const shouldScanTest = this.autoScanning && shouldScanTestForAccessibility(suiteTitle, testTitle || '', accessibilityOptions as Record<string, string> | undefined, world, Boolean(world)) && this.accessibility
+            const shouldScanTest = this.autoScanning && this.isTestInScope(args)
 
             this.accessibilityMap.set(sessionId, shouldScanTest)
 
@@ -575,7 +629,7 @@ export default class AccessibilityModule extends BaseModule {
                     }
                     const results = await (browser as WebdriverIO.Browser).executeAsync(
                         this.scriptInstance.performScan as string,
-                        { 'method': commandName || '' }
+                        { 'method': commandName || '', ...getMobileA11yScriptArgs(isGlobalHook) }
                     )
                     return (results as Record<string, unknown> | undefined)
                 } catch (err: unknown) {
@@ -596,7 +650,7 @@ export default class AccessibilityModule extends BaseModule {
                 return
             }
 
-            if (this.accessibilityMap.get(sessionId)) {
+            if (this.accessibilityMap.get(sessionId) && !isBeforeFirstMobileNavigation()) {
                 this.logger.debug('Performing scan before saving results')
                 await this.performScanCli(browser)
             }
@@ -606,8 +660,9 @@ export default class AccessibilityModule extends BaseModule {
             }
 
             await PerformanceTester.measureWrapper(PERFORMANCE_SDK_EVENTS.A11Y_EVENTS.SAVE_RESULTS, async () => {
-                const results: unknown = await (browser as WebdriverIO.Browser).executeAsync(accessibilityScripts.saveTestResults as string, dataForExtension)
+                const results: unknown = await (browser as WebdriverIO.Browser).executeAsync(accessibilityScripts.saveTestResults as string, { ...dataForExtension, ...getMobileA11yScriptArgs() })
                 this.logger.debug(`save results : ${util.format(results as string)}`)
+                logRejectedMobileSave(results)
             })()
         } catch (error) {
             this.logger.error(`Error while sending test stop event: ${error}`)
@@ -625,7 +680,7 @@ export default class AccessibilityModule extends BaseModule {
                     }
                     this.logger.debug('Performing scan before getting results')
                     await this.performScanCli(browser)
-                    const results: Array<Record<string, unknown>> = await (browser as WebdriverIO.Browser).executeAsync(this.scriptInstance.getResults as string)
+                    const results: Array<Record<string, unknown>> = await this.executeResultsScript(browser, this.scriptInstance.getResults as string)
                     return results
                 } catch (error: unknown) {
                     this.logger.error('No accessibility results were found.')
@@ -647,7 +702,7 @@ export default class AccessibilityModule extends BaseModule {
                     }
                     this.logger.debug('Performing scan before getting results summary')
                     await this.performScanCli(browser)
-                    const summaryResults: Record<string, unknown> = await (browser as WebdriverIO.Browser).executeAsync(this.scriptInstance.getResultsSummary as string)
+                    const summaryResults: Record<string, unknown> = await this.executeResultsScript(browser, this.scriptInstance.getResultsSummary as string)
                     return summaryResults
                 } catch {
                     this.logger.error('No accessibility summary was found.')
@@ -655,6 +710,12 @@ export default class AccessibilityModule extends BaseModule {
                 }
             }
         )()
+    }
+
+    // Desktop result scripts take no argument; mobile ones need the session flag and run uuid.
+    private async executeResultsScript<T>(browser: WebdriverIO.Browser, script: string): Promise<T> {
+        const mobileArg = getMobileResultsArg()
+        return (mobileArg ? browser.executeAsync(script, mobileArg) : browser.executeAsync(script)) as Promise<T>
     }
 
     async getDriverExecuteParams(): Promise<Record<string, unknown>> {

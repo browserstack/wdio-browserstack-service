@@ -1,23 +1,29 @@
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
+import type { Frameworks } from '@wdio/types'
 import logger from '@wdio/logger'
 
+import type { RunnerStats } from '@wdio/reporter'
+
 import BrowserstackService from '../src/service.js'
+import DriverInitFailureReporter from '../src/driverInitFailureReporter.js'
 import * as utils from '../src/util.js'
 import InsightsHandler from '../src/insights-handler.js'
 import { BrowserstackCLI } from '../src/cli/index.js'
-import * as skipReporter from '../src/cli/skipReporter.js'
-import TestFramework from '../src/cli/frameworks/testFramework.js'
+import WdioMochaTestFramework from '../src/cli/frameworks/wdioMochaTestFramework.js'
+import { CLIUtils } from '../src/cli/cliUtils.js'
 import AccessibilityModule from '../src/cli/modules/accessibilityModule.js'
 import * as bstackLogger from '../src/bstackLogger.js'
+import * as skipReporter from '../src/cli/skipReporter.js'
 import AutomationFramework from '../src/cli/frameworks/automationFramework.js'
 import WdioCucumberTestFramework from '../src/cli/frameworks/wdioCucumberTestFramework.js'
 import { TestFrameworkState } from '../src/cli/states/testFrameworkState.js'
 import { HookState } from '../src/cli/states/hookState.js'
+import TestFramework from '../src/cli/frameworks/testFramework.js'
 import { AutomationFrameworkConstants } from '../src/cli/frameworks/constants/automationFrameworkConstants.js'
 import { AutomationFrameworkState } from '../src/cli/states/automationFrameworkState.js'
-import PerformanceTester from '../src/instrumentation/performance/performance-tester.js'
 
 const jasmineSuiteTitle = 'Jasmine__TopLevel__Suite'
 const sessionBaseUrl = 'https://api.browserstack.com/automate/sessions'
@@ -63,6 +69,7 @@ vi.mock('../src/instrumentation/performance/performance-tester.js', () => ({
         start: vi.fn(),
         end: vi.fn(),
         startMonitoring: vi.fn(),
+        stopAndGenerate: vi.fn().mockResolvedValue(undefined),
         measureWrapper: vi.fn().mockImplementation((_name: string, fn: Function) => fn),
         Measure: vi.fn().mockImplementation(() => (_target: any, _propertyKey: string, descriptor: PropertyDescriptor) => descriptor),
         browser: undefined,
@@ -216,6 +223,15 @@ describe('onReload()', () => {
 
         afterEach(() => {
             printSpy.mockRestore()
+        })
+
+        it('restores the mobile script timeout on the new session', async () => {
+            const timeoutSpy = vi.spyOn(utils, 'setMobileA11yScriptTimeout').mockResolvedValue(undefined)
+
+            await service.onReload('1', '2')
+
+            expect(timeoutSpy).toHaveBeenCalledWith(browser)
+            timeoutSpy.mockRestore()
         })
 
         it('migrates the classic handler when the binary is not driving accessibility', async () => {
@@ -955,6 +971,43 @@ describe('beforeScenario', () => {
 })
 
 describe('beforeSuite', () => {
+    describe('suite file for the CLI mocha framework', () => {
+        const SPEC = path.resolve('/specs/root hooks.spec.ts')
+        let framework: WdioMochaTestFramework
+
+        beforeEach(() => {
+            framework = Object.create(WdioMochaTestFramework.prototype) as WdioMochaTestFramework
+            vi.spyOn(BrowserstackCLI, 'getInstance').mockReturnValue({
+                isRunning: () => true,
+                getTestFramework: () => framework,
+                getAutomationFramework: () => ({ trackEvent: vi.fn() }),
+            } as any)
+        })
+
+        afterEach(() => {
+            vi.mocked(BrowserstackCLI.getInstance).mockRestore()
+        })
+
+        it('hands the suite file to the CLI mocha framework, as the non-CLI flow does to its insights handler', async () => {
+            await service.beforeSuite({ title: 'foobar', file: '/specs/foobar.spec.ts' } as any)
+
+            expect(framework['_suiteFile']).toBe('/specs/foobar.spec.ts')
+        })
+
+        it('seeds it from the worker spec in before(), as a root-level `before` runs ahead of the first beforeSuite', async () => {
+            await service.before(service['_config'] as any, [pathToFileURL(SPEC).href], browser)
+
+            expect(framework['_suiteFile']).toBe(SPEC)
+        })
+
+        it('keeps the spec file when a suite comes without one', async () => {
+            await service.before(service['_config'] as any, [pathToFileURL(SPEC).href], browser)
+            await service.beforeSuite({ title: 'root-level tests' } as any)
+
+            expect(framework['_suiteFile']).toBe(SPEC)
+        })
+    })
+
     it('should send request to set the session name as suite name for Mocha tests', async () => {
         await service.before(service['_config'] as any, [], browser)
         expect(service['_suiteTitle']).toBeUndefined()
@@ -2016,6 +2069,26 @@ describe('ignoreHooksStatus feature', () => {
             })
         })
 
+        it.each([true, false])('forwards ignoreHooksStatus=%s on the CLI mocha hook event', async (ignoreHooksStatus) => {
+            const trackEvent = vi.fn().mockResolvedValue(undefined)
+            const getInstanceSpy = vi.spyOn(BrowserstackCLI, 'getInstance').mockReturnValue({
+                isRunning: () => true,
+                getTestFramework: () => ({ trackEvent })
+            } as any)
+            service = new BrowserstackService({
+                testObservabilityOptions: { ignoreHooksStatus },
+                setSessionStatus: true
+            } as any, [] as any, { user: 'foo', key: 'bar' } as any)
+            service['_browser'] = browser
+
+            await service.afterHook({ title: '"after each" hook for "test"', parent: 'suite' } as any,
+                undefined as never, { passed: false, error: { message: 'Hook failed' } } as any)
+
+            expect(trackEvent).toHaveBeenCalledWith(TestFrameworkState.AFTER_EACH, HookState.POST,
+                expect.objectContaining({ ignoreHooksStatus }))
+            getInstanceSpy.mockRestore()
+        })
+
         it('should mark session as failed when tests fail even with ignoreHooksStatus=true', async () => {
             // Simulate hook failure
             await service.afterHook({ title: 'hook', parent: 'suite' } as any,
@@ -2790,27 +2863,9 @@ describe('_isAppAutomate honors skipAppOverride', () => {
     })
 })
 
-describe('afterTest bail skip cascade (SDK-7063)', () => {
+describe('beforeTest passes mocha\'s bail to the CLI framework (SDK-7063)', () => {
+    // the cascade itself runs in WdioMochaTestFramework (tests/cli/wdioMochaTestFramework.bailCascade.test.ts)
     let getInstanceSpy: ReturnType<typeof vi.spyOn>
-
-    // reportSkippedTest de-dupes on `${parent} - ${title}` in a module-scope Set that outlives
-    // each test, so every case here needs its own titles.
-    const buildTree = (tag: string) => {
-        const root: any = { title: '', tests: [], suites: [], parent: undefined }
-        const suiteA: any = { title: `${tag} Suite A`, tests: [], suites: [], parent: root }
-        const suiteB: any = { title: `${tag} Suite B`, tests: [], suites: [], parent: root }
-        root.suites.push(suiteA, suiteB)
-
-        const ran: any = { title: `${tag} A1`, state: 'passed', parent: suiteA, file: '/spec/a.js' }
-        const failing: any = { title: `${tag} A2`, state: 'failed', parent: suiteA, file: '/spec/a.js' }
-        const dropped: any = { title: `${tag} A3`, parent: suiteA, file: '/spec/a.js' }
-        suiteA.tests.push(ran, failing, dropped)
-        // sibling top-level describe — only reachable because the cascade walks up to root
-        suiteB.tests.push({ title: `${tag} B1`, parent: suiteB, file: '/spec/a.js' })
-
-        failing.ctx = { test: { parent: suiteA } }
-        return { failing, root }
-    }
 
     const makeService = (config: Record<string, unknown>) => new BrowserstackService(
         { testObservability: false } as any,
@@ -2818,129 +2873,33 @@ describe('afterTest bail skip cascade (SDK-7063)', () => {
         { user: 'foo', key: 'bar', ...config } as any
     )
 
-    const runAfterTest = async (svc: BrowserstackService, failing: any, results: Record<string, unknown>) => {
+    const bailSent = async (config: Record<string, unknown>) => {
         const trackEvent = vi.fn().mockResolvedValue(undefined)
         getInstanceSpy = vi.spyOn(BrowserstackCLI, 'getInstance').mockReturnValue({
             isRunning: () => true,
             getTestFramework: () => ({ trackEvent })
         } as any)
-        await svc.afterTest(failing, undefined as never, results as any)
-        return trackEvent
+        vi.spyOn(TestFramework, 'getTrackedInstance').mockReturnValue({} as any)
+        vi.spyOn(TestFramework, 'getState').mockReturnValue('uuid' as any)
+        await makeService(config).beforeTest({ title: 'test', parent: 'suite' } as any)
+        const [, , args] = trackEvent.mock.calls.find(([state, hook]: any[]) => state === TestFrameworkState.TEST && hook === HookState.PRE)!
+        return args.bail
     }
-
-    // WHICH tests got reported, not just how many events fired — a cascade that swept the wrong
-    // tests still produces the same call count. Pairs with the count assertions, which catch the
-    // opposite failure (a test emitted twice).
-    const skippedTitles = (trackEvent: ReturnType<typeof vi.fn>) => [...new Set(
-        trackEvent.mock.calls
-            .filter(([, , payload]: any[]) => payload?.result?.skipped === true)
-            .map(([, , payload]: any[]) => payload.test.title as string)
-    )].sort()
 
     afterEach(() => {
         getInstanceSpy?.mockRestore()
+        vi.mocked(TestFramework.getTrackedInstance).mockRestore()
+        vi.mocked(TestFramework.getState).mockRestore()
     })
 
-    it('reports un-run tests across sibling describes when mocha bail is on', async () => {
-        const { failing } = buildTree('bail1')
-        const svc = makeService({ framework: 'mocha', mochaOpts: { bail: true } })
-        const trackEvent = await runAfterTest(svc, failing, { passed: false })
-
-        // 2 events close the failing test (LOG_REPORT/POST + TEST/POST), then 4 per skipped test.
-        // A3 (same describe) and B1 (SIBLING describe) => 2 skipped => 8.
-        expect(trackEvent).toHaveBeenCalledTimes(2 + 8)
-        // exactly the un-run tests: A1 already passed and A2 is the failure being reported,
-        // so sweeping either of them in would be a defect the count alone cannot see
-        expect(skippedTitles(trackEvent)).toEqual(['bail1 A3', 'bail1 B1'])
+    it('sends bail when mocha bail is on', async () => {
+        expect(await bailSent({ framework: 'mocha', mochaOpts: { bail: true } })).toBe(true)
     })
 
-    it('does not cascade when only wdio-level bail is set', async () => {
+    it('does not send bail when only wdio-level bail is set', async () => {
         // wdio's `bail` never halts a spec, so those tests still run — reporting them
-        // as skipped here would double-report them.
-        const { failing } = buildTree('bail2')
-        const svc = makeService({ framework: 'mocha', bail: 1 })
-        const trackEvent = await runAfterTest(svc, failing, { passed: false })
-
-        expect(trackEvent).toHaveBeenCalledTimes(2)
-        expect(skippedTitles(trackEvent)).toEqual([])
-    })
-
-    it('does not cascade while a wdio spec-file retry is still queued', async () => {
-        const { failing } = buildTree('bail3')
-        const svc = makeService({ framework: 'mocha', mochaOpts: { bail: true } })
-        const trackEvent = await runAfterTest(svc, failing, {
-            passed: false,
-            retries: { attempts: 0, limit: 2 }
-        })
-
-        expect(trackEvent).toHaveBeenCalledTimes(2)
-        expect(skippedTitles(trackEvent)).toEqual([])
-    })
-
-    it('does not cascade while a MOCHA-level retry is still queued', async () => {
-        // wdio's `results.retries` only tracks spec-file retries — @wdio/mocha-framework never
-        // feeds mochaOpts.retries into it, so it reads {0,0} here and cannot be relied on.
-        // Without reading mocha's own runnable state the cascade fires on attempt 1 and reports
-        // tests as skipped that the retry then actually runs.
-        const { failing } = buildTree('bail5')
-        failing.ctx.test.currentRetry = () => 0
-        failing.ctx.test.retries = () => 1
-        const svc = makeService({ framework: 'mocha', mochaOpts: { bail: true, retries: 1 } })
-        const trackEvent = await runAfterTest(svc, failing, {
-            passed: false,
-            retries: { attempts: 0, limit: 0 }
-        })
-
-        expect(trackEvent).toHaveBeenCalledTimes(2)
-        expect(skippedTitles(trackEvent)).toEqual([])
-    })
-
-    it('cascades once the final mocha retry has been used', async () => {
-        const { failing } = buildTree('bail6')
-        failing.ctx.test.currentRetry = () => 1
-        failing.ctx.test.retries = () => 1
-        const svc = makeService({ framework: 'mocha', mochaOpts: { bail: true, retries: 1 } })
-        const trackEvent = await runAfterTest(svc, failing, {
-            passed: false,
-            retries: { attempts: 0, limit: 0 }
-        })
-
-        expect(trackEvent).toHaveBeenCalledTimes(2 + 8)
-        expect(skippedTitles(trackEvent)).toEqual(['bail6 A3', 'bail6 B1'])
-    })
-
-    it('does not cascade when the test passed', async () => {
-        const { failing } = buildTree('bail4')
-        const svc = makeService({ framework: 'mocha', mochaOpts: { bail: true } })
-        const trackEvent = await runAfterTest(svc, failing, { passed: true })
-
-        expect(trackEvent).toHaveBeenCalledTimes(2)
-        expect(skippedTitles(trackEvent)).toEqual([])
-    })
-
-    it('does not cascade when the test was itself skipped', async () => {
-        // a skipped test does not abort the spec, and the pre-existing skip paths already
-        // report it — cascading here would double-report the rest of the suite
-        const { failing } = buildTree('bail7')
-        const svc = makeService({ framework: 'mocha', mochaOpts: { bail: true } })
-        const trackEvent = await runAfterTest(svc, failing, { passed: false, skipped: true })
-
-        // A2 is the test being reported and its own result is legitimately `skipped`; what must
-        // NOT appear is A3/B1, which the cascade would have added.
-        expect(trackEvent).toHaveBeenCalledTimes(2)
-        expect(skippedTitles(trackEvent)).toEqual(['bail7 A2'])
-    })
-
-    it('never throws out of afterTest when mocha state is hostile', async () => {
-        // afterTest is awaited by wdio; anything escaping this cascade would surface as a
-        // framework-level error in the user's run
-        const { failing } = buildTree('bail8')
-        failing.ctx.test.currentRetry = () => { throw new Error('mocha exploded') }
-        failing.ctx.test.retries = () => 1
-        const svc = makeService({ framework: 'mocha', mochaOpts: { bail: true } })
-
-        const trackEvent = await runAfterTest(svc, failing, { passed: false })
-        expect(skippedTitles(trackEvent)).toEqual([])
+        // as skipped would double-report them.
+        expect(await bailSent({ framework: 'mocha', bail: 1 })).toBe(false)
     })
 })
 
@@ -3056,6 +3015,7 @@ describe('BEFORE_ALL skip cascade + hook flag pass-through (SDK-7047)', () => {
             const data = args.instance.getAllData()
             expect(data.get('test_result')).toBe('skipped')
             expect(data.get('test_skipped_cascade')).toBe(true)
+            expect(data.get('test_accessibility')).toBe(false)
             // the cascade payload has no world, so no tags
             expect(data.get('test_tags')).toBeUndefined()
             expect(data.get('test_scopes')).toEqual(['Login'])
@@ -3286,12 +3246,10 @@ describe('after hands AutomateModule the jasmine session verdict inputs', () => 
             getAutomationFramework: () => ({ trackEvent }),
             modules: {}
         } as never)
-        ;(PerformanceTester as unknown as Record<string, unknown>).stopAndGenerate = vi.fn().mockResolvedValue(undefined)
     })
 
     afterEach(() => {
         getInstanceSpy?.mockRestore()
-        delete (PerformanceTester as unknown as Record<string, unknown>).stopAndGenerate
     })
 
     it.each(['mocha', 'cucumber'])('sends nothing extra for %s', async (framework) => {
@@ -3324,5 +3282,383 @@ describe('after hands AutomateModule the jasmine session verdict inputs', () => 
             }
         })
         expect(args.sessionVerdictInputs.failReasons).not.toBe(service['_failReasons'])
+    })
+})
+
+/**
+ * SDK-7843 — with a mocha timeout, mocha fails the test (the reporter sends its finish) while its
+ * body and wdio's afterTest are still pending; with `bail`, wdio then runs after() before that
+ * afterTest. after() must let that finish land before the flush and before EXECUTE/POST, where
+ * AutomateModule marks the session status.
+ */
+describe('service after() — settles test finishes before the session status is marked (SDK-7843)', () => {
+    let events: string[]
+    let settle: ReturnType<typeof vi.fn>
+    let trackEvent: ReturnType<typeof vi.fn>
+    // restored one by one: vi.restoreAllMocks() would also undo this file's module-wide logger spies
+    let spies: Array<{ mockRestore: () => void }>
+    // the `after` suite above replaces BrowserstackService.prototype.after in its beforeEach; this
+    // runs at collection, before any hook, so it keeps the real one
+    const realAfter = BrowserstackService.prototype.after
+
+    const makeService = () => new BrowserstackService(
+        { testObservability: false } as never,
+        [] as never,
+        { user: 'foo', key: 'bar', framework: 'mocha', mochaOpts: { bail: true } } as never
+    )
+
+    beforeEach(() => {
+        // this file fakes every timer; the finish below is timed with a real setTimeout
+        vi.useRealTimers()
+        events = []
+        // the reporter's finish is still being sent when after() starts
+        settle = vi.fn().mockImplementation(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 30))
+            events.push('settleTestFinishes')
+        })
+        trackEvent = vi.fn().mockImplementation(async (state: unknown, hook: unknown) => {
+            events.push(`${String(state)}/${String(hook)}`)
+        })
+        spies = []
+        spies.push(vi.spyOn(BrowserstackCLI, 'getInstance').mockReturnValue({
+            isRunning: () => true,
+            getTestFramework: () => ({ trackEvent, settleTestFinishes: settle }),
+            getAutomationFramework: () => ({
+                trackEvent: vi.fn().mockImplementation(async (state: unknown, hook: unknown) => {
+                    events.push(`${String(state)}/${String(hook)}`)
+                })
+            }),
+            modules: { TestHubModule: { flushPendingTestFinishEvent: vi.fn().mockImplementation(async () => { events.push('flushPendingTestFinishEvent') }) } }
+        } as never))
+        spies.push(vi.spyOn(TestFramework, 'getTrackedInstance').mockReturnValue({} as never))
+        spies.push(vi.spyOn(TestFramework, 'getState').mockReturnValue('uuid-1' as never))
+    })
+
+    afterEach(() => {
+        spies.forEach((spy) => spy.mockRestore())
+        vi.useFakeTimers().setSystemTime(new Date('2020-01-01'))
+    })
+
+    it('settles before the deferred-finish flush and before EXECUTE/POST', async () => {
+        await realAfter.call(makeService(), 1)
+
+        expect(events).toEqual(['settleTestFinishes', 'flushPendingTestFinishEvent', `${AutomationFrameworkState.EXECUTE}/${HookState.POST}`])
+    })
+
+    it('leaves the tracked test run alone in afterTest; the CLI framework picks the test\'s own', async () => {
+        const setState = vi.spyOn(TestFramework, 'setState')
+        spies.push(setState)
+        const service = makeService()
+        const test = { title: 'times out', parent: 'Suite', ctx: { test: {} } } as unknown as Frameworks.Test
+
+        await service.beforeTest(test)
+        await service.afterTest(test, undefined as never, { passed: false, error: new Error('Timeout'), duration: 1 } as Frameworks.TestResult)
+
+        expect(setState).not.toHaveBeenCalled()
+        expect(events.filter((e) => e.startsWith(String(TestFrameworkState.TEST)))).toEqual([
+            `${TestFrameworkState.TEST}/${HookState.PRE}`,
+            `${TestFrameworkState.TEST}/${HookState.POST}`
+        ])
+    })
+})
+
+/**
+ * SDK-7493 — `service.after()` must drain the skip-report chain BEFORE flushing the
+ * deferred test-finish.
+ *
+ * wdio does not await `onTestSkip`, so skip reports are still in flight when `after()`
+ * starts, and each one ENDS by emitting mocha TEST/POST — which TestHubModule stashes in
+ * its single-slot `pendingTestFinish` instead of sending. Flushing first therefore flushes
+ * an empty slot and strands the stash that lands moments later; with `describe.skip()`
+ * there is no next test to flush it either, so the test stays "in progress" until Test
+ * Hub's ~60-min idle reap stamps the whole build `timeout`.
+ *
+ * This asserts the ORDER, which is the whole fix — both calls being present is not enough.
+ */
+describe('service.after() — skip drain must precede the deferred-finish flush (SDK-7493)', () => {
+    // the `after` suite above replaces BrowserstackService.prototype.after; keep the real one
+    const realAfter = BrowserstackService.prototype.after
+    const flushPendingTestFinishEvent = vi.fn().mockResolvedValue(undefined)
+    let spies: Array<{ mockRestore: () => void }>
+    let drainSkipReports: ReturnType<typeof vi.spyOn>
+
+    beforeEach(() => {
+        flushPendingTestFinishEvent.mockClear()
+        drainSkipReports = vi.spyOn(skipReporter, 'drainSkipReports').mockResolvedValue(undefined)
+        spies = [
+            drainSkipReports,
+            vi.spyOn(BrowserstackCLI, 'getInstance').mockReturnValue({
+                isRunning: () => true,
+                modules: { TestHubModule: { flushPendingTestFinishEvent } },
+                getAutomationFramework: () => ({ trackEvent: vi.fn().mockResolvedValue(undefined) })
+            } as never)
+        ]
+    })
+
+    afterEach(() => {
+        spies.forEach((spy) => spy.mockRestore())
+    })
+
+    function fakeService() {
+        return {
+            _options: { setSessionStatus: false, setSessionName: false, preferScenarioName: false },
+            _scenariosRanCount: 0,
+            _lastScenarioName: undefined,
+            _fullTitle: 'suite - test',
+            _specsRan: true,
+            _failReasons: [],
+            _pureTestFailReasons: [],
+            _hookFailReasons: [],
+            _insightsHandler: undefined,
+            _percyHandler: undefined,
+            saveWorkerData: vi.fn()
+        }
+    }
+
+    it('drains queued skip reports before flushing the deferred test finish', async () => {
+        await realAfter.call(fakeService() as never, 0)
+
+        expect(drainSkipReports).toHaveBeenCalledTimes(1)
+        expect(flushPendingTestFinishEvent).toHaveBeenCalledTimes(1)
+
+        const drainOrder = drainSkipReports.mock.invocationCallOrder[0]
+        const flushOrder = flushPendingTestFinishEvent.mock.invocationCallOrder[0]
+        expect(drainOrder).toBeLessThan(flushOrder)
+    })
+
+    it('still flushes when the skip drain rejects — a drain failure must not strand the finish', async () => {
+        drainSkipReports.mockRejectedValueOnce(new Error('skip chain blew up'))
+
+        await realAfter.call(fakeService() as never, 0)
+
+        expect(flushPendingTestFinishEvent).toHaveBeenCalledTimes(1)
+    })
+})
+
+describe('DriverInitFailure when the worker cannot create its session', () => {
+    const realAfter = BrowserstackService.prototype.after
+    const edsCalls = () => vi.mocked(fetch).mock.calls
+        .filter(([url]) => String(url).endsWith('/send_sdk_events'))
+        .map(([, init]) => JSON.parse((init as RequestInit).body as string))
+    const makeService = () => new BrowserstackService(
+        { testObservability: false } as never,
+        [] as never,
+        { user: 'foo', key: 'bar', framework: 'jasmine', hostname: 'hub.browserstack.com', connectionRetryTimeout: 1500, connectionRetryCount: 0 } as never
+    )
+
+    // these cover the classic flow, which jasmine took before it moved onto the CLI flow
+    let cliSupportedSpy: ReturnType<typeof vi.spyOn>
+
+    beforeEach(() => {
+        cliSupportedSpy = vi.spyOn(CLIUtils, 'checkCLISupportedFrameworks').mockReturnValue(false)
+        vi.useRealTimers()
+        process.env.BROWSERSTACK_TESTHUB_UUID = 'testhub-uuid-1'
+        process.env.WDIO_WORKER_ID = '1-0'
+    })
+
+    afterEach(() => {
+        cliSupportedSpy.mockRestore()
+        delete process.env.BROWSERSTACK_TESTHUB_UUID
+        delete process.env.WDIO_WORKER_ID
+        vi.useFakeTimers().setSystemTime(new Date('2020-01-01'))
+    })
+
+    it('sends exactly one DriverInitFailure when after() runs without before()', async () => {
+        const svc = makeService()
+        await svc.beforeSession({ user: 'foo', key: 'bar' } as never, {} as never)
+        await realAfter.call(svc, 1)
+        await realAfter.call(svc, 1)
+
+        const events = edsCalls()
+        expect(events).toHaveLength(1)
+        expect(events[0].event_type).toBe('sdk_events')
+        expect(events[0].data).toMatchObject({
+            testhub_uuid: 'testhub-uuid-1',
+            event_name: 'DriverInitFailure',
+            user_data: 'foo'
+        })
+        expect(events[0].data.event_json).toMatchObject({
+            framework: 'WebdriverIO-jasmine',
+            driverType: 'webdriverio',
+            event: 'sdk:driver:init:failure',
+            worker: '1-0',
+            platform: 1,
+            sdkRunId: 'testhub-uuid-1'
+        })
+        expect(events[0].data.event_json.errorMessage).toContain('[DriverInitError] WebdriverIO session could not be created')
+        expect(events[0].data.event_json.errorMessage).toContain('connectionRetryTimeout=1500ms')
+    })
+
+    it('sends nothing when the session was created', async () => {
+        const svc = makeService()
+        await svc.beforeSession({ user: 'foo', key: 'bar' } as never, {} as never)
+        await svc.before({} as never, [], browser as WebdriverIO.Browser)
+        await realAfter.call(svc, 0)
+
+        expect(edsCalls()).toHaveLength(0)
+    })
+
+    it('sends nothing when no session was attempted', async () => {
+        await realAfter.call(makeService(), 1)
+
+        expect(edsCalls()).toHaveLength(0)
+    })
+
+    it('does not fail after() when the event cannot be sent', async () => {
+        const svc = makeService()
+        await svc.beforeSession({ user: 'foo', key: 'bar' } as never, {} as never)
+        vi.mocked(fetch).mockImplementation((url) => String(url).endsWith('/send_sdk_events')
+            ? Promise.reject(new Error('network down'))
+            : Promise.resolve(Response.json({})))
+
+        await expect(realAfter.call(svc, 1)).resolves.not.toThrow()
+        expect(edsCalls()).toHaveLength(1)
+    })
+
+    it('registers its reporter after the user reporters and leaves them untouched', () => {
+        class UserReporter {}
+        const userReporters = ['dot', ['spec', { addConsoleLogs: true }], UserReporter]
+        for (const testObservability of [true, false]) {
+            const reporters: unknown[] = [...userReporters]
+            const config = { user: 'foo', key: 'bar', framework: 'mocha', reporters }
+            new BrowserstackService({ testObservability } as never, [] as never, config as never)
+            new BrowserstackService({ testObservability } as never, [] as never, config as never)
+
+            expect(reporters.slice(0, userReporters.length)).toEqual(userReporters)
+            expect(reporters[2]).toBe(UserReporter)
+            expect(reporters.filter((reporter) => reporter === DriverInitFailureReporter)).toHaveLength(1)
+            expect(reporters.at(-1)).toBe(DriverInitFailureReporter)
+            expect(reporters.filter((reporter) => !userReporters.includes(reporter) && reporter !== DriverInitFailureReporter)
+                .every((reporter) => typeof reporter === 'function')).toBe(true)
+        }
+        expect(() => new BrowserstackService({} as never, [] as never, { user: 'foo', key: 'bar' } as never)).not.toThrow()
+    })
+
+    describe('with its reporter loaded', () => {
+        const userName = 'jane_doe1'
+        const accessKey = 'placeholder-secret'
+        const webdriverError = 'WebDriverError: Request timed out! Consider increasing the "connectionRetryTimeout" option.'
+        const caps = JSON.stringify({ capabilities: { alwaysMatch: { 'bstack:options': { userName, accessKey } } } })
+        const runnerError = `${webdriverError} when running "https://hub.browserstack.com/wd/hub/session" with method "POST" and args "${caps}"`
+        let reporter: DriverInitFailureReporter
+
+        const failedService = async (config: Record<string, unknown> = {}) => {
+            const svc = new BrowserstackService(
+                { testObservability: false } as never,
+                [] as never,
+                { user: userName, key: accessKey, framework: 'jasmine', hostname: 'hub.browserstack.com', connectionRetryTimeout: 1500, connectionRetryCount: 0, ...config } as never
+            )
+            await svc.beforeSession({} as never, {} as never)
+            return svc
+        }
+        const runnerEnd = (error?: string) => reporter.onRunnerEnd({ error } as RunnerStats)
+        const synchronised = () => vi.waitFor(() => expect(reporter.isSynchronised).toBe(true))
+
+        beforeEach(() => {
+            reporter = new DriverInitFailureReporter({})
+        })
+
+        afterEach(() => {
+            runnerEnd()
+        })
+
+        it('returns from after() without sending, then sends the real error from runner:end', async () => {
+            const svc = await failedService()
+            await realAfter.call(svc, 1)
+            expect(edsCalls()).toHaveLength(0)
+
+            runnerEnd(runnerError)
+            expect(reporter.isSynchronised).toBe(false)
+            await synchronised()
+
+            const events = edsCalls()
+            expect(events).toHaveLength(1)
+            expect(events[0].data).toMatchObject({ testhub_uuid: 'testhub-uuid-1', event_name: 'DriverInitFailure' })
+            expect(events[0].data.event_json).toMatchObject({
+                errorMessage: `[DriverInitError] ${webdriverError}`,
+                framework: 'WebdriverIO-jasmine',
+                worker: '1-0'
+            })
+        })
+
+        it('keeps the credentials in the webdriver error out of the event and the logs', async () => {
+            const logSpies = (['debug', 'info', 'warn', 'error'] as const)
+                .map((level) => vi.spyOn(bstackLogger.BStackLogger, level).mockImplementation(() => {}))
+            const svc = await failedService()
+            await realAfter.call(svc, 1)
+            runnerEnd(runnerError)
+            await synchronised()
+
+            const [, init] = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith('/send_sdk_events'))!
+            const eventJson = JSON.stringify(JSON.parse((init as RequestInit).body as string).data.event_json)
+            const logged = [...logSpies, bstackLoggerSpy, vi.mocked(log.info)]
+                .flatMap((spy) => spy.mock.calls.map((args) => args.map(String).join(' ')))
+                .join('\n')
+            for (const text of [eventJson, logged]) {
+                expect(text).not.toContain(accessKey)
+                expect(text).not.toContain(userName)
+            }
+            expect((init as RequestInit).body).not.toContain(accessKey)
+            expect(eventJson).not.toContain('when running')
+            logSpies.forEach((spy) => spy.mockRestore())
+        })
+
+        it.each([undefined, '', '   ', ` when running "https://hub/session" with method "POST" and args "${caps}"`])(
+            'falls back to the synthetic message when runner:end carries %j', async (error) => {
+                const svc = await failedService()
+                await realAfter.call(svc, 1)
+                runnerEnd(error)
+                await synchronised()
+
+                const events = edsCalls()
+                expect(events).toHaveLength(1)
+                expect(events[0].data.event_json.errorMessage)
+                    .toBe('[DriverInitError] WebdriverIO session could not be created (hostname=hub.browserstack.com, connectionRetryTimeout=1500ms, connectionRetryCount=0)')
+            })
+
+        it('sends exactly once across repeated after() calls and runner:end', async () => {
+            const svc = await failedService()
+            await realAfter.call(svc, 1)
+            await realAfter.call(svc, 1)
+            runnerEnd(runnerError)
+            runnerEnd(runnerError)
+            await synchronised()
+            await realAfter.call(svc, 1)
+
+            expect(edsCalls()).toHaveLength(1)
+        })
+
+        it.each([
+            [{ reporterSyncTimeout: 2000 }, 2],
+            [{ reporterSyncTimeout: 3000 }, 3],
+            [{}, 4]
+        ])('bounds the deferred send by %j', async (config, expectedAttempts) => {
+            const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0)
+            const svc = await failedService(config)
+            await realAfter.call(svc, 1)
+            vi.useFakeTimers()
+            vi.mocked(fetch).mockImplementation(() => Promise.resolve(new Response('', { status: 503 })))
+            const start = Date.now()
+            runnerEnd(runnerError)
+            for (let i = 0; i < 20 && !reporter.isSynchronised; i++) {
+                await vi.runAllTimersAsync()
+            }
+            const elapsed = Date.now() - start
+            randomSpy.mockRestore()
+
+            expect(reporter.isSynchronised).toBe(true)
+            expect(edsCalls()).toHaveLength(expectedAttempts)
+            expect(elapsed).toBeLessThan((config.reporterSyncTimeout ?? 5000) - 500)
+        })
+
+        it('holds no reporter sync and sends nothing on a healthy run', async () => {
+            const svc = await failedService()
+            await svc.before({} as never, [], browser as WebdriverIO.Browser)
+            await realAfter.call(svc, 0)
+            runnerEnd()
+
+            expect(reporter.isSynchronised).toBe(true)
+            expect(edsCalls()).toHaveLength(0)
+        })
     })
 })

@@ -67,8 +67,12 @@ import {
     validateCapsWithAppA11y,
     getAppA11yResults,
     executeAccessibilityScript,
+    getMobileA11yScriptArgs,
+    logRejectedMobileSave,
+    setMobileA11yScriptTimeout,
+    isBeforeFirstMobileNavigation,
     isFalse,
-    getHookType,
+    isFirstNavigation,
     frameworkSupportsHook
 } from './util.js'
 import accessibilityScripts from './scripts/accessibility-scripts.js'
@@ -205,23 +209,23 @@ class _AccessibilityHandler {
 
         //checks for running ALLY on non-bstack infra
         if (
-            isAccessibilityAutomationSession(this._accessibility) &&
+            isAccessibilityAutomationSession(this._accessibility) && !this.isAppAutomate &&
             (
                 this._turboscale ||
                 !shouldAddServiceVersion(this._config, this._options.testObservability)
-            ) &&
-            validateCapsWithNonBstackA11y(
+            )
+        ){
+            this._accessibility = validateCapsWithNonBstackA11y(
                 this._platformA11yMeta.browser_name as string,
                 this._platformA11yMeta?.browser_version as string
             )
-        ){
-            this._accessibility = true
         } else {
             if (isAccessibilityAutomationSession(this._accessibility) && !this.isAppAutomate) {
                 const deviceName = this._getCapabilityValue(this._caps, 'deviceName', 'device')
-                const chromeOptions = this._getCapabilityValue(this._caps, 'goog:chromeOptions', '') as Capabilities.ChromeOptions
+                const chromeOptions = (this._getCapabilityValue(this._caps, 'goog:chromeOptions', '') || this._getCapabilityValue(this._caps, 'ms:edgeOptions', 'ms:edgeOptions')) as Capabilities.ChromeOptions
 
                 this._accessibility = validateCapsWithA11y(deviceName as string, this._platformA11yMeta as unknown as Record<string, string>, chromeOptions)
+                await setMobileA11yScriptTimeout(this._browser as WebdriverIO.Browser)
             }
             if (isAppAccessibilityAutomationSession(this._accessibility, this.isAppAutomate)) {
                 this._accessibility = validateCapsWithAppA11y(this._platformA11yMeta)
@@ -513,17 +517,20 @@ class _AccessibilityHandler {
             this._currentHookRunUuid = hookRunUuid || null
 
             if (this._framework === 'mocha' && this._sessionId) {
-                let shouldScan = this._autoScanning
-                const hookType = (test && typeof test.title === 'string') ? getHookType(test.title) : 'unknown'
+                // Hook scans are attributed to the test the hook wraps, so every hook type takes
+                // that test's include/exclude verdict (SDK-8295). Mocha sets currentTest for
+                // `before all`/`after all` too; without one, only the suite title can be matched.
                 const wrappedTest = (context as { currentTest?: Frameworks.Test } | undefined)?.currentTest
-                if ((hookType === 'BEFORE_EACH' || hookType === 'AFTER_EACH') && wrappedTest) {
-                    let suiteTitle: unknown = wrappedTest.parent
-                    if (suiteTitle && typeof suiteTitle === 'object') {
-                        suiteTitle = (suiteTitle as { title?: string }).title
-                    }
-                    // @ts-expect-error fix type
-                    shouldScan = this._autoScanning && shouldScanTestForAccessibility(suiteTitle as string | undefined, wrappedTest.title, this._accessibilityOptions)
+                let suiteTitle: unknown = wrappedTest ? wrappedTest.parent : test?.parent
+                if (suiteTitle && typeof suiteTitle === 'object') {
+                    suiteTitle = (suiteTitle as { title?: string }).title
                 }
+                const shouldScan = this._autoScanning && shouldScanTestForAccessibility(
+                    typeof suiteTitle === 'string' ? suiteTitle : '',
+                    wrappedTest?.title || '',
+                    // @ts-expect-error fix type
+                    this._accessibilityOptions
+                )
                 AccessibilityHandler._a11yScanSessionMap[this._sessionId] = shouldScan
             }
         } catch (error) {
@@ -542,13 +549,18 @@ class _AccessibilityHandler {
 
     private async commandWrapper (command: CommandInfo, prevImpl: Function, origFunction: Function, ...args: unknown[]) {
         const skipScanForBidiWindowCommand = AccessibilityHandler.shouldSkipScanForBidiWindowCommand(this._browser, command)
+        // Recorded before the gate check, so a first url issued while scanning is off still counts.
+        // App sessions start on the app's own screen, not a browser start page, so they keep that scan.
+        const firstNavigation = !this.isAppAutomate && isFirstNavigation(this._sessionId, command.name)
+        const beforeFirstMobileNavigation = isBeforeFirstMobileNavigation(command.name)
         if (
             this._sessionId && AccessibilityHandler._a11yScanSessionMap[this._sessionId] &&
                 !skipScanForBidiWindowCommand &&
                 (
                     !command.name.includes('execute') ||
                     !AccessibilityHandler.shouldPatchExecuteScript(args.length ? args[0] as string : null)
-                )
+                ) &&
+                !firstNavigation
         ) {
             BStackLogger.debug(`Performing scan for ${command.class} ${command.name}`)
             // Parentless only before the framework has started anything: no hook run to own the
@@ -558,6 +570,8 @@ class _AccessibilityHandler {
             // the session is gone logs an error where main was silent.
             if (!(this._browser as WebdriverIO.Browser)?.sessionId) {
                 BStackLogger.debug('Skipping accessibility scan: the session has ended')
+            } else if (beforeFirstMobileNavigation) {
+                BStackLogger.debug(`Skipping accessibility scan before the test's first navigation (${command.name})`)
             } else {
                 await performA11yScan(this.isAppAutomate, this._browser, true, true, command.name, undefined, this._currentHookRunUuid, this.hasNoParent)
             }
@@ -570,7 +584,7 @@ class _AccessibilityHandler {
 
     private async sendTestStopEvent(browser: WebdriverIO.Browser, dataForExtension: TestExtensionData) {
         BStackLogger.debug('Performing scan before saving results')
-        if (AccessibilityHandler._a11yScanSessionMap[this._sessionId as string]) {
+        if (AccessibilityHandler._a11yScanSessionMap[this._sessionId as string] && !isBeforeFirstMobileNavigation()) {
             await PerformanceTester.measureWrapper(PERFORMANCE_SDK_EVENTS.A11Y_EVENTS.PERFORM_SCAN, async () => {
                 await performA11yScan(this.isAppAutomate, browser, true, true)
             }, { command: 'afterTest' })()
@@ -582,8 +596,9 @@ class _AccessibilityHandler {
 
         await PerformanceTester.measureWrapper(PERFORMANCE_SDK_EVENTS.A11Y_EVENTS.SAVE_RESULTS, async () => {
             if (accessibilityScripts.saveTestResults) {
-                const results: unknown = await executeAccessibilityScript(browser, accessibilityScripts.saveTestResults, dataForExtension)
+                const results: unknown = await executeAccessibilityScript(browser, accessibilityScripts.saveTestResults, { ...dataForExtension, ...getMobileA11yScriptArgs() })
                 BStackLogger.debug(util.format(results as string))
+                logRejectedMobileSave(results)
             } else {
                 BStackLogger.error('saveTestResults script is null or undefined')
             }
