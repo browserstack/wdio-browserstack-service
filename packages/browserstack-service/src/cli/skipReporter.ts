@@ -53,6 +53,34 @@ interface QueuedSkip {
 const queuedSkips: QueuedSkip[] = []
 
 /**
+ * SDK-8256: tests mocha failed without wdio ever calling `beforeTest` for them, e.g. when a
+ * `mochaOpts.rootHooks.beforeEach` throws or times out. wdio does not wrap those hooks, so no
+ * `afterHook` cascade reports the test either, and the finish sent from the reporter's `fail`
+ * has no started test to attach to. They are held here and reported from drainSkipReports(),
+ * unless something else started or reported the test by then.
+ */
+interface UnstartedFailure extends QueuedSkip {
+    identifier: string
+}
+const unstartedFailures: UnstartedFailure[] = []
+
+export function queueUnstartedFailure(
+    framework: TestFramework,
+    identifier: string,
+    test: Frameworks.Test,
+    result: Frameworks.TestResult,
+    suiteTitle?: string
+): void {
+    if (startedTests.has(identifier) || reportedSkips.has(identifier)) {
+        return
+    }
+    if (unstartedFailures.some((queued) => queued.identifier === identifier)) {
+        return
+    }
+    unstartedFailures.push({ framework, identifier, test, result, suiteTitle })
+}
+
+/**
  * Emit one skip's full event sequence, in order.
  *
  * Every step is attempted even if an earlier one rejects. TEST/POST is what ultimately
@@ -113,6 +141,16 @@ export function drainSkipReports(): Promise<void> {
     // snapshotting: emitting a skip can enqueue nothing today, but draining a growing queue is
     // the safe shape. Runs from service.after(), where no test is in flight.
     reportChain = reportChain.then(async () => {
+        // decided here, not when mocha failed the test: by now a retry may have started it, or
+        // the failed-hook cascade may have reported it
+        while (unstartedFailures.length > 0) {
+            const { identifier, ...queued } = unstartedFailures.shift()!
+            if (startedTests.has(identifier) || reportedSkips.has(identifier)) {
+                continue
+            }
+            reportedSkips.add(identifier)
+            queuedSkips.push(queued)
+        }
         while (queuedSkips.length > 0) {
             const queued = queuedSkips.shift()!
             try {
