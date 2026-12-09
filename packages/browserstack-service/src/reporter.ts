@@ -4,7 +4,7 @@ import type { SuiteStats, TestStats, RunnerStats, HookStats } from '@wdio/report
 import WDIOReporter from '@wdio/reporter'
 import type { Options, Frameworks } from '@wdio/types'
 import { BrowserstackCLI } from './cli/index.js'
-import { enqueueReport, reportSkippedTest, resolveSpecFile } from './cli/skipReporter.js'
+import { enqueueReport, queueUnstartedFailure, reportSkippedTest, resolveSpecFile } from './cli/skipReporter.js'
 import { TestFrameworkState } from './cli/states/testFrameworkState.js'
 import { HookState } from './cli/states/hookState.js'
 import * as url from 'node:url'
@@ -180,6 +180,23 @@ class _TestReporter extends WDIOReporter {
             exception: testStats.error?.message ?? '',
             status: 'failed'
         }
+        // SDK-8256: if wdio never ran beforeTest for this test (a mochaOpts.rootHooks.beforeEach
+        // failed first), nothing has started it and the finish below has nothing to attach to.
+        // Hold it; service.after() reports it with a start unless it was started or reported by then.
+        let parentChain: { title: string, parent: unknown } | null = null
+        for (const s of this._suites) {
+            parentChain = { title: s.title, parent: parentChain }
+        }
+        const unstarted = {
+            title: stats.title,
+            parent: stats.parent,
+            fullTitle: stats.fullTitle,
+            body: '',
+            file: resolveSpecFile(stats.file, this._runnerSpec),
+            ...(parentChain ? { ctx: { test: { parent: parentChain } } } : {})
+        } as unknown as Frameworks.Test
+        queueUnstartedFailure(framework, `${stats.parent} - ${stats.title}`, unstarted, result, this._suites.at(-1)?.title)
+
         // pin now, in mocha's `fail` event: the queued report can run after mocha starts the next test
         framework.pinFailedAttempt(test)
         // wdio does not await reporter callbacks: queue it on the skip-report chain, which after() drains
@@ -233,6 +250,7 @@ class _TestReporter extends WDIOReporter {
     }
 
     async onHookEnd(hookStats: HookStats) {
+        this.queueTestBlockedByBeforeEach(hookStats)
         if (!this.needToSendData('hook', 'end')) {
             return
         }
@@ -250,6 +268,55 @@ class _TestReporter extends WDIOReporter {
             hookStats.state = 'passed'
         }
         this.listener.hookFinished(await this.getRunData(hookStats, 'HookRunFinished'))
+    }
+
+    /**
+     * SDK-8256: on this wdio line a failed mocha "before each" hook reaches reporters only as
+     * `hook:end` (no `test:fail` for the test it blocked). When the hook is a
+     * `mochaOpts.rootHooks.beforeEach`, wdio also never runs beforeTest/afterTest, so nothing is
+     * reported for the test. Hold a failure for it; service.after() reports it with a start
+     * unless the test was started or reported by then.
+     */
+    private queueTestBlockedByBeforeEach(hookStats: HookStats) {
+        try {
+            if (this._config?.framework !== 'mocha' || !hookStats.error || !BrowserstackCLI.getInstance().isRunning()) {
+                return
+            }
+            if (!/^"before each" hook/.test(hookStats.title || '')) {
+                return
+            }
+            const framework = BrowserstackCLI.getInstance().getTestFramework()
+            const testTitle = hookStats.currentTest || hookStats.title.match(/ for "(.*)"$/)?.[1]
+            if (!framework || !testTitle) {
+                return
+            }
+            const stats = hookStats as HookStats & { file?: string }
+            const suiteTitle = this._suites.at(-1)?.title
+            const parent = hookStats.parent || suiteTitle || ''
+            let parentChain: { title: string, parent: unknown } | null = null
+            for (const s of this._suites) {
+                parentChain = { title: s.title, parent: parentChain }
+            }
+            const unstarted = {
+                title: testTitle,
+                parent,
+                fullTitle: `${parent} ${testTitle}`.trim(),
+                body: '',
+                file: resolveSpecFile(stats.file, this._runnerSpec),
+                ...(parentChain ? { ctx: { test: { parent: parentChain } } } : {})
+            } as unknown as Frameworks.Test
+            const result: Frameworks.TestResult = {
+                passed: false,
+                error: hookStats.error,
+                duration: hookStats._duration,
+                retries: { attempts: 0, limit: 0 },
+                exception: hookStats.error?.message ?? '',
+                status: 'failed'
+            }
+            queueUnstartedFailure(framework, `${parent} - ${testTitle}`, unstarted, result, suiteTitle)
+        } catch (err) {
+            BStackLogger.debug(`queueTestBlockedByBeforeEach: ${err}`)
+        }
     }
 
     getHookIdentifier(hookStats: HookStats) {
