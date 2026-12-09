@@ -187,6 +187,9 @@ export const BROWSERSTACK_TESTHUB_JWT = 'BROWSERSTACK_TESTHUB_JWT'
 // To store the setting of whether to send screenshots or not
 export const TESTOPS_SCREENSHOT_ENV = 'BS_TESTOPS_ALLOW_SCREENSHOTS'
 
+// Stands in for a screenshot's base64 in its HTTP command log; the image goes only through the screenshots upload
+export const SCREENSHOT_OMITTED_PLACEHOLDER = '[screenshot omitted, see screenshots]'
+
 // To store build hashed id
 export const BROWSERSTACK_TESTHUB_UUID = 'BROWSERSTACK_TESTHUB_UUID'
 // Interrupt signal, propagated via env so the detached cleanup child and gRPC

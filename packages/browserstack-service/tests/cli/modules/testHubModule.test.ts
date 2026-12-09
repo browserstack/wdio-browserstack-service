@@ -694,6 +694,26 @@ describe('TestHubModule — WebDriver command logs', () => {
         expect(logEntries().map(e => e.kind)).toEqual(['TEST_SCREENSHOT', 'HTTP'])
     })
 
+    it.each(['true', 'false'])('keeps the image out of the HTTP log when allow_screenshots is %j', async (allow) => {
+        process.env.BS_TESTOPS_ALLOW_SCREENSHOTS = allow
+        const image = 'A'.repeat(180_000)
+        register()
+        await run(screenshot, { value: image })
+        const entries = logEntries()
+        expect(entries.filter(e => e.kind === 'TEST_SCREENSHOT').map(e => e.message)).toEqual(allow === 'true' ? [image] : [])
+        const http = entries.find(e => e.kind === 'HTTP')
+        expect(JSON.parse(http.message)).toEqual({ path: screenshot.endpoint, method: 'GET', body: {}, response: { value: '[screenshot omitted, see screenshots]' } })
+        expect(Buffer.byteLength(http.message)).toBeLessThan(1024)
+    })
+
+    it('replaces an element screenshot\'s image too, keeping the rest of the response', async () => {
+        const elementScreenshot = { method: 'GET', endpoint: '/session/:sessionId/element/:elementId/screenshot', body: {} }
+        register()
+        await run(elementScreenshot, { value: 'b64', extra: 1 })
+        const http = logEntries().find(e => e.kind === 'HTTP')
+        expect(JSON.parse(http.message).response).toEqual({ value: '[screenshot omitted, see screenshots]', extra: 1 })
+    })
+
     it.each([undefined, 'false', ''])('sends no screenshot when allow_screenshots is %j', async (allow) => {
         if (allow === undefined) {
             delete process.env.BS_TESTOPS_ALLOW_SCREENSHOTS

@@ -19,7 +19,7 @@ import { AutomationFrameworkConstants } from '../frameworks/constants/automation
 import { isLoadTestingSession, getLtsSessionId, isFalse, isScreenshotCommand } from '../../util.js'
 import { AutomationFrameworkState } from '../states/automationFrameworkState.js'
 import { shouldProcessEventForTesthub } from '../../testHub/utils.js'
-import { TESTOPS_SCREENSHOT_ENV } from '../../constants.js'
+import { SCREENSHOT_OMITTED_PLACEHOLDER, TESTOPS_SCREENSHOT_ENV } from '../../constants.js'
 
 /**
  * TestHub Module for BrowserStack
@@ -139,9 +139,10 @@ export default class TestHubModule extends BaseModule {
                 return
             }
             const value = (result.result as { value?: string } | undefined)?.value
+            const isScreenshot = Boolean(isScreenshotCommand(result as AfterCommandArgs))
             // `allow_screenshots` is a string on the wire, so a denial arrives as 'false'
             const allowScreenshots = process.env[TESTOPS_SCREENSHOT_ENV]
-            if (Boolean(allowScreenshots) && !isFalse(allowScreenshots) && isScreenshotCommand(result as AfterCommandArgs) && value) {
+            if (Boolean(allowScreenshots) && !isFalse(allowScreenshots) && isScreenshot && value) {
                 await testFramework.trackEvent(TestFrameworkState.LOG, HookState.POST, {
                     logEntry: { kind: TestFrameworkConstants.KIND_SCREENSHOT, message: value, timestamp: new Date().toISOString() },
                     commandLog: true,
@@ -150,7 +151,10 @@ export default class TestHubModule extends BaseModule {
             if (!shouldProcessEventForTesthub('LogCreated') || !this.seenCommands.has(this.commandKey(browser, result))) {
                 return
             }
-            const httpResponse = { path: result.endpoint, method: result.method, body: result.body, response: result.result }
+            const response = isScreenshot && typeof value === 'string'
+                ? { ...(result.result as object), value: SCREENSHOT_OMITTED_PLACEHOLDER }
+                : result.result
+            const httpResponse = { path: result.endpoint, method: result.method, body: result.body, response }
             await testFramework.trackEvent(TestFrameworkState.LOG, HookState.POST, {
                 logEntry: { kind: 'HTTP', message: JSON.stringify(httpResponse), timestamp: new Date().toISOString() },
                 commandLog: true,
