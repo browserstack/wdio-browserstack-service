@@ -4,7 +4,7 @@ import type { SuiteStats, TestStats, RunnerStats, HookStats } from '@wdio/report
 import WDIOReporter from '@wdio/reporter'
 import type { Options, Frameworks } from '@wdio/types'
 import { BrowserstackCLI } from './cli/index.js'
-import { enqueueReport, reportSkippedTest, resolveSpecFile } from './cli/skipReporter.js'
+import { enqueueReport, queueUnstartedFailure, reportSkippedTest, resolveSpecFile } from './cli/skipReporter.js'
 import { TestFrameworkState } from './cli/states/testFrameworkState.js'
 import { HookState } from './cli/states/hookState.js'
 import * as url from 'node:url'
@@ -178,6 +178,23 @@ class _TestReporter extends WDIOReporter {
             exception: testStats.error?.message ?? '',
             status: 'failed'
         }
+        // SDK-8256: if wdio never ran beforeTest for this test (a mochaOpts.rootHooks.beforeEach
+        // failed first), nothing has started it and the finish below has nothing to attach to.
+        // Hold it; service.after() reports it with a start unless it was started or reported by then.
+        let parentChain: { title: string, parent: unknown } | null = null
+        for (const s of this._suites) {
+            parentChain = { title: s.title, parent: parentChain }
+        }
+        const unstarted = {
+            title: stats.title,
+            parent: stats.parent,
+            fullTitle: stats.fullTitle,
+            body: '',
+            file: resolveSpecFile(stats.file, this._runnerSpec),
+            ...(parentChain ? { ctx: { test: { parent: parentChain } } } : {})
+        } as unknown as Frameworks.Test
+        queueUnstartedFailure(framework, `${stats.parent} - ${stats.title}`, unstarted, result, this._suites.at(-1)?.title)
+
         // pin now, in mocha's `fail` event: the queued report can run after mocha starts the next test
         framework.pinFailedAttempt(test)
         // wdio does not await reporter callbacks: queue it on the skip-report chain, which after() drains
