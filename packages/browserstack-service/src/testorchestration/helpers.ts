@@ -1,12 +1,43 @@
 import os from 'node:os'
 import path from 'node:path'
-import { execSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import logger from '@wdio/logger'
 
 const log = logger('wdio-browserstack-service:helpers')
 
 // Constants
 const MAX_GIT_META_DATA_SIZE_IN_BYTES = 512 * 1024 // 512 KB
+const MAX_GIT_OUTPUT_SIZE_IN_BYTES = 10 * 1024 * 1024 // 10 MB
+const MAX_GIT_REF_LENGTH = 256
+const SAFE_GIT_REF_PATTERN = /^[a-zA-Z0-9_./-]+$/
+
+/**
+ * Check that a git ref (branch, tag or commit hash) is safe to pass to git as an argument.
+ * A leading dash is rejected so that a ref is never read as an option.
+ */
+function isValidGitRef(ref: string): boolean {
+    return Boolean(ref) &&
+        ref.length <= MAX_GIT_REF_LENGTH &&
+        !ref.startsWith('-') &&
+        SAFE_GIT_REF_PATTERN.test(ref)
+}
+
+/**
+ * Run git without a shell, so that argument values are never interpreted as shell syntax
+ */
+function safeGitCommand(args: string[]): string {
+    const result = spawnSync('git', args, {
+        encoding: 'utf-8',
+        maxBuffer: MAX_GIT_OUTPUT_SIZE_IN_BYTES
+    })
+    if (result.error) {
+        throw result.error
+    }
+    if (result.status !== 0) {
+        throw new Error(result.stderr || `git ${args[0]} exited with status ${result.status}`)
+    }
+    return result.stdout.trim()
+}
 
 /**
  * Get host information for the test orchestration
@@ -99,42 +130,44 @@ function checkAndTruncateVcsInfo(gitMetaData: Record<string, any>): Record<strin
 export function getGitMetadata(): Record<string, any> {
     try {
         // Find git repo root
-        const rootOutput = execSync('git rev-parse --show-toplevel').toString().trim()
-        const commonDirOutput = execSync('git rev-parse --git-common-dir').toString().trim()
+        const rootOutput = safeGitCommand(['rev-parse', '--show-toplevel'])
+        const commonDirOutput = safeGitCommand(['rev-parse', '--git-common-dir'])
 
         // Get basic git info
-        const sha = execSync('git rev-parse HEAD').toString().trim()
-        const shortSha = execSync('git rev-parse --short HEAD').toString().trim()
-        const branch = execSync('git rev-parse --abbrev-ref HEAD').toString().trim()
+        const sha = safeGitCommand(['rev-parse', 'HEAD'])
+        const shortSha = safeGitCommand(['rev-parse', '--short', 'HEAD'])
+        const branch = safeGitCommand(['rev-parse', '--abbrev-ref', 'HEAD'])
 
         let tag = ''
         try {
-            tag = execSync('git describe --all --tags --exact-match').toString().trim()
+            tag = safeGitCommand(['describe', '--all', '--tags', '--exact-match'])
         } catch (e) {
             // Tag might not exist
         }
 
         // Get commit info
-        const commitAuthorName = execSync('git log -1 --pretty=%an').toString().trim()
-        const commitAuthorEmail = execSync('git log -1 --pretty=%ae').toString().trim()
-        const commitAuthorDate = execSync('git log -1 --pretty=%aI').toString().trim()
-        const committerName = execSync('git log -1 --pretty=%cn').toString().trim()
-        const committerEmail = execSync('git log -1 --pretty=%ce').toString().trim()
-        const committerDate = execSync('git log -1 --pretty=%cI').toString().trim()
-        const commitMessage = execSync('git log -1 --pretty=%B').toString().trim()
+        const commitAuthorName = safeGitCommand(['log', '-1', '--pretty=%an'])
+        const commitAuthorEmail = safeGitCommand(['log', '-1', '--pretty=%ae'])
+        const commitAuthorDate = safeGitCommand(['log', '-1', '--pretty=%aI'])
+        const committerName = safeGitCommand(['log', '-1', '--pretty=%cn'])
+        const committerEmail = safeGitCommand(['log', '-1', '--pretty=%ce'])
+        const committerDate = safeGitCommand(['log', '-1', '--pretty=%cI'])
+        const commitMessage = safeGitCommand(['log', '-1', '--pretty=%B'])
 
         // Get last tag and commits since
         let lastTag = ''
         let commitsSinceLastTag = ''
         try {
-            lastTag = execSync('git describe --tags --abbrev=0 --always').toString().trim()
-            commitsSinceLastTag = execSync(`git rev-list ${sha}..${lastTag} --count`).toString().trim()
+            lastTag = safeGitCommand(['describe', '--tags', '--abbrev=0', '--always'])
+            if (isValidGitRef(lastTag)) {
+                commitsSinceLastTag = safeGitCommand(['rev-list', `${sha}..${lastTag}`, '--count'])
+            }
         } catch (e) {
             // Last tag might not exist
         }
 
         // Get remotes
-        const remotesOutput = execSync('git remote -v').toString().trim()
+        const remotesOutput = safeGitCommand(['remote', '-v'])
         const remoteLines = remotesOutput.split('\n')
         const remotes: Record<string, any>[] = []
         const processedRemotes = new Set()
@@ -206,9 +239,13 @@ function getBaseBranch(): string | null {
     try {
         // Try to get the default branch from origin/HEAD symbolic ref (works for most providers)
         try {
-            const originHeadOutput = execSync('git symbolic-ref refs/remotes/origin/HEAD').toString().trim()
+            const originHeadOutput = safeGitCommand(['symbolic-ref', 'refs/remotes/origin/HEAD'])
             if (originHeadOutput.startsWith('refs/remotes/origin/')) {
-                return originHeadOutput.replace('refs/remotes/', '')
+                const originHead = originHeadOutput.replace('refs/remotes/', '')
+                if (isValidGitRef(originHead)) {
+                    return originHead
+                }
+                log.debug(`Ignoring unsafe base branch name: ${originHead}`)
             }
         } catch (e) {
             // Symbolic ref might not exist
@@ -216,12 +253,15 @@ function getBaseBranch(): string | null {
 
         // Fallback: use the first branch in local heads
         try {
-            const branchesOutput = execSync('git branch').toString().trim()
+            const branchesOutput = safeGitCommand(['branch'])
             const branches = branchesOutput.split('\n').filter(Boolean)
             if (branches.length > 0) {
                 // Remove the '* ' from current branch if present and return first branch
                 const firstBranch = branches[0].replace(/^\*\s+/, '').trim()
-                return firstBranch
+                if (isValidGitRef(firstBranch)) {
+                    return firstBranch
+                }
+                log.debug(`Ignoring unsafe base branch name: ${firstBranch}`)
             }
         } catch (e) {
             // Branches might not exist
@@ -229,12 +269,15 @@ function getBaseBranch(): string | null {
 
         // Fallback: use the first remote branch if available
         try {
-            const remoteBranchesOutput = execSync('git branch -r').toString().trim()
+            const remoteBranchesOutput = safeGitCommand(['branch', '-r'])
             const remoteBranches = remoteBranchesOutput.split('\n').filter(Boolean)
             for (const branch of remoteBranches) {
                 const cleanBranch = branch.trim()
                 if (cleanBranch.startsWith('origin/') && !cleanBranch.includes('HEAD')) {
-                    return cleanBranch
+                    if (isValidGitRef(cleanBranch)) {
+                        return cleanBranch
+                    }
+                    log.debug(`Ignoring unsafe base branch name: ${cleanBranch}`)
                 }
             }
         } catch (e) {
@@ -255,13 +298,23 @@ function getChangedFilesFromCommits(commitHashes: string[]): string[] {
 
     try {
         for (const commit of commitHashes) {
+            if (!isValidGitRef(commit)) {
+                log.debug(`Skipping unsafe commit hash: ${commit}`)
+                continue
+            }
+
             try {
                 // Check if commit has parents
-                const parentsOutput = execSync(`git log -1 --pretty=%P ${commit}`).toString().trim()
+                const parentsOutput = safeGitCommand(['log', '-1', '--pretty=%P', commit])
                 const parents = parentsOutput.split(' ').filter(Boolean)
 
                 for (const parent of parents) {
-                    const diffOutput = execSync(`git diff --name-only ${parent} ${commit}`).toString().trim()
+                    if (!isValidGitRef(parent)) {
+                        log.debug(`Skipping unsafe parent hash: ${parent}`)
+                        continue
+                    }
+
+                    const diffOutput = safeGitCommand(['diff', '--name-only', parent, commit])
                     const files = diffOutput.split('\n').filter(Boolean)
 
                     for (const file of files) {
@@ -317,9 +370,15 @@ export function getGitMetadataForAISelection(folders: string[] = []): any[] {
             process.chdir(folder)
 
             // Get current branch and latest commit
-            const currentBranch = execSync('git rev-parse --abbrev-ref HEAD').toString().trim()
-            const latestCommit = execSync('git rev-parse HEAD').toString().trim()
+            const currentBranch = safeGitCommand(['rev-parse', '--abbrev-ref', 'HEAD'])
+            const latestCommit = safeGitCommand(['rev-parse', 'HEAD'])
             result.prId = latestCommit
+
+            if (!isValidGitRef(currentBranch) || !isValidGitRef(latestCommit)) {
+                log.warn(`Skipping folder ${folder}: unsafe branch name or commit hash (${currentBranch}, ${latestCommit})`)
+                process.chdir(originalDir)
+                continue
+            }
 
             // Find base branch
             const baseBranch = getBaseBranch()
@@ -330,17 +389,17 @@ export function getGitMetadataForAISelection(folders: string[] = []): any[] {
             if (baseBranch) {
                 try {
                     // Get changed files between base branch and current branch
-                    const changedFilesOutput = execSync(`git diff --name-only ${baseBranch}..${currentBranch}`).toString().trim()
+                    const changedFilesOutput = safeGitCommand(['diff', '--name-only', `${baseBranch}..${currentBranch}`])
                     log.debug(`Changed files between ${baseBranch} and ${currentBranch}: ${changedFilesOutput}`)
                     result.filesChanged = changedFilesOutput.split('\n').filter(f => f.trim())
 
                     // Get commits between base branch and current branch
-                    const commitsOutput = execSync(`git log ${baseBranch}..${currentBranch} --pretty=%H`).toString().trim()
+                    const commitsOutput = safeGitCommand(['log', `${baseBranch}..${currentBranch}`, '--pretty=%H'])
                     commits = commitsOutput.split('\n').filter(Boolean)
                 } catch (e) {
                     log.debug('Failed to get changed files from branch comparison. Falling back to recent commits.')
                     // Fallback to recent commits
-                    const recentCommitsOutput = execSync('git log -10 --pretty=%H').toString().trim()
+                    const recentCommitsOutput = safeGitCommand(['log', '-10', '--pretty=%H'])
                     commits = recentCommitsOutput.split('\n').filter(Boolean)
 
                     if (commits.length > 0) {
@@ -349,7 +408,7 @@ export function getGitMetadataForAISelection(folders: string[] = []): any[] {
                 }
             } else {
                 // Fallback to recent commits
-                const recentCommitsOutput = execSync('git log -10 --pretty=%H').toString().trim()
+                const recentCommitsOutput = safeGitCommand(['log', '-10', '--pretty=%H'])
                 commits = recentCommitsOutput.split('\n').filter(Boolean)
 
                 if (commits.length > 0) {
@@ -364,11 +423,16 @@ export function getGitMetadataForAISelection(folders: string[] = []): any[] {
             // Only process commits if we have them
             if (commits.length > 0) {
                 for (const commit of commits) {
+                    if (!isValidGitRef(commit)) {
+                        log.debug(`Skipping unsafe commit hash: ${commit}`)
+                        continue
+                    }
+
                     try {
-                        const commitMessage = execSync(`git log -1 --pretty=%B ${commit}`).toString().trim()
+                        const commitMessage = safeGitCommand(['log', '-1', '--pretty=%B', commit])
                         log.debug(`Processing commit: ${commitMessage}`)
 
-                        const authorName = execSync(`git log -1 --pretty=%an ${commit}`).toString().trim()
+                        const authorName = safeGitCommand(['log', '-1', '--pretty=%an', commit])
                         authorsSet.add(authorName || 'Unknown')
 
                         commitMessages.push({
@@ -385,7 +449,7 @@ export function getGitMetadataForAISelection(folders: string[] = []): any[] {
             if (commits.length === 0 && result.filesChanged.length > 0) {
                 try {
                     // Try to get current git user as fallback
-                    const fallbackAuthor = execSync('git config user.name').toString().trim() || 'Unknown'
+                    const fallbackAuthor = safeGitCommand(['config', 'user.name']) || 'Unknown'
                     authorsSet.add(fallbackAuthor)
                     log.debug(`Added fallback author: ${fallbackAuthor}`)
                 } catch (e) {
@@ -399,14 +463,14 @@ export function getGitMetadataForAISelection(folders: string[] = []): any[] {
 
             // Get commit date
             if (latestCommit) {
-                const commitDate = execSync(`git log -1 --pretty=%cd --date=format:'%Y-%m-%d' ${latestCommit}`).toString().trim()
+                const commitDate = safeGitCommand(['log', '-1', '--pretty=%cd', '--date=format:%Y-%m-%d', latestCommit])
                 result.prDate = commitDate.replace(/'/g, '')
             }
 
             // Set PR title and description from latest commit if not already set
             if ((!result.prTitle || result.prTitle.trim() === '') && latestCommit) {
                 try {
-                    const latestCommitMessage = execSync(`git log -1 --pretty=%B ${latestCommit}`).toString().trim()
+                    const latestCommitMessage = safeGitCommand(['log', '-1', '--pretty=%B', latestCommit])
                     const messageLines = latestCommitMessage.trim().split('\n')
                     result.prTitle = messageLines[0] || ''
 
