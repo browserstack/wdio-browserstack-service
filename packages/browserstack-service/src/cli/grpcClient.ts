@@ -47,6 +47,7 @@ import PerformanceTester from '../instrumentation/performance/performance-tester
 import { CLI_AUTH_TOKEN_ENV, CLI_AUTH_TOKEN_HEADER } from '../constants.js'
 import * as PERFORMANCE_SDK_EVENTS from '../instrumentation/performance/constants.js'
 import { BStackLogger } from './cliLogger.js'
+import * as RunContext from './runContext.js'
 
 const GRPC_MESSAGE_LIMIT = 20 * 1024 * 1024 // 20 MB in bytes
 
@@ -197,6 +198,7 @@ export class GrpcClient {
                 language: CLIUtils.getSdkLanguage(),
                 testFramework: testFrameworkDetail.name,
                 wdioConfig: wdioConfig,
+                ...RunContext.startRequestFields(wdioConfig),
             })
             // Add clientWorkerId and platformIndex to request (proto fields 500 & 501)
             ;(request as unknown as Record<string, unknown>).clientWorkerId = clientWorkerId
