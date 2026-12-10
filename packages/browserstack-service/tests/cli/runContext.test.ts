@@ -5,6 +5,7 @@ const { logToFile } = vi.hoisted(() => ({ logToFile: vi.fn() }))
 vi.mock('../../src/cli/cliLogger.js', () => ({ BStackLogger: { logToFile } }))
 
 import * as RunContext from '../../src/cli/runContext.js'
+import type * as Constants from '../../src/constants.js'
 
 const KEY = Symbol.for('browserstack.wdio.runContext.v1')
 const PREFIX = '[run-context] '
@@ -205,7 +206,6 @@ describe('runContext', () => {
             const { runContext } = RunContext.endProperties() as { runContext: Record<string, unknown> }
             expect(Object.keys(runContext).sort()).toEqual(
                 ['debugger', 'exec_argv', 'framework', 'node_options', 'packages', 'retries', 'ts_runner', 'v', 'workers'])
-            expect(Buffer.byteLength(JSON.stringify(runContext))).toBeLessThanOrEqual(2048)
         })
 
         it('returns nothing for a worker', () => {
@@ -348,12 +348,58 @@ describe('runContext', () => {
         })
     })
 
-    it('keeps every line within 2048 bytes', () => {
-        const caps = Array.from({ length: 25 }, (_, i) => ({ 'wdio:maxInstances': i }))
-        const config = { framework: 'mocha', maxInstances: 9999 }
-        RunContext.configure('launcher', ON, {}, config)
-        RunContext.noteRunner(RunContext.runnerSettings(config, caps), config, caps)
-        expect(lines().length).toBeGreaterThan(1)
-        lines().forEach((line) => expect(Buffer.byteLength(line)).toBeLessThanOrEqual(2048))
+    // Real records stay far below 2048 bytes, so the limit is lowered to reach the trimming paths.
+    describe('line limit', () => {
+        const caps = Array.from({ length: 20 }, () => ({ 'wdio:maxInstances': 1000 }))
+        const config = { framework: 'mocha', maxInstances: 1000 }
+
+        const load = async (maxLineBytes: number) => {
+            delete holder()[KEY]
+            logToFile.mockReset()
+            vi.resetModules()
+            vi.doMock('../../src/constants.js', async (importOriginal) => {
+                const actual = await importOriginal<typeof Constants>()
+                return { ...actual, RUN_CONTEXT: { ...actual.RUN_CONTEXT, MAX_LINE_BYTES: maxLineBytes } }
+            })
+            return import('../../src/cli/runContext.js')
+        }
+
+        const workersLine = async (maxLineBytes: number) => {
+            const limited = await load(maxLineBytes)
+            limited.configure('launcher', ON, {}, config)
+            limited.noteRunner(limited.runnerSettings(config, caps), config, caps)
+            return lines().find((line) => line.includes('"at":"workers"')) as string
+        }
+
+        afterEach(() => {
+            vi.doUnmock('../../src/constants.js')
+            vi.resetModules()
+        })
+
+        it('halves lists and marks the record trimmed when a line is over the limit', async () => {
+            const full = await workersLine(2048)
+            expect(JSON.parse(full.slice(PREFIX.length)).workers.per_capability.requested).toHaveLength(20)
+
+            const limit = Buffer.byteLength(full) - 40
+            const line = await workersLine(limit)
+            const record = JSON.parse(line.slice(PREFIX.length))
+            expect(Buffer.byteLength(line)).toBeLessThanOrEqual(limit)
+            expect(record.trimmed).toBe(true)
+            expect(record.workers.per_capability.requested).toHaveLength(10)
+            expect(record.workers.per_capability.set).toHaveLength(10)
+        })
+
+        it('falls back to a truncated marker when halving lists is not enough', async () => {
+            const limited = await load(120)
+            limited.configure('launcher', ON, {}, config)
+            expect(lines()).toEqual([`${PREFIX}{"v":1,"at":"process","truncated":true}`])
+        })
+
+        it('applies the same limit to the end properties', async () => {
+            const limited = await load(120)
+            limited.configure('launcher', ON, {}, config)
+            limited.noteRunner(limited.runnerSettings(config, caps), config, caps)
+            expect(limited.endProperties()).toEqual({ runContext: { v: 1, truncated: true } })
+        })
     })
 })
