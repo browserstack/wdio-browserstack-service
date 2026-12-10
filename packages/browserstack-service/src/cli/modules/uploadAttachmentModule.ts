@@ -12,6 +12,8 @@ import { HookState } from '../states/hookState.js'
 import { TestFrameworkConstants } from '../frameworks/constants/testFrameworkConstants.js'
 import { CLIUtils } from '../cliUtils.js'
 import WdioMochaTestFramework from '../frameworks/wdioMochaTestFramework.js'
+import WdioJasmineTestFramework from '../frameworks/wdioJasmineTestFramework.js'
+import { BrowserstackCLI } from '../index.js'
 import { GrpcClient } from '../grpcClient.js'
 import { UPLOAD_ATTACHMENT_ACK_TIMEOUT_MS } from '../../constants.js'
 import type { AttachmentLevel, AttachmentOptions } from '../../types.js'
@@ -109,13 +111,14 @@ export default class UploadAttachmentModule extends BaseModule {
             return
         }
 
-        const instance: TestFrameworkInstance = TestFramework.getTrackedInstance()
+        const jasmineHook = UploadAttachmentModule.jasmineRunningHook()
+        const instance: TestFrameworkInstance = jasmineHook?.instance ?? TestFramework.getTrackedInstance()
         if (!instance) {
             this.logger.debug('uploadAttachment: no tracked test instance; cannot attribute the attachment, ignoring call')
             return
         }
 
-        const target = this.resolveTarget(instance, options)
+        const target = this.resolveTarget(instance, options, jasmineHook)
         if (!target) {
             this.logger.debug('uploadAttachment: could not resolve a test or hook to attach to; ignoring call')
             return
@@ -128,6 +131,11 @@ export default class UploadAttachmentModule extends BaseModule {
         }
 
         this.sendAttachmentEvent(instance, snapshotPath, stats.size, target, UploadAttachmentModule.platformIndex())
+    }
+
+    private static jasmineRunningHook() {
+        const framework = BrowserstackCLI.getInstance()?.getTestFramework()
+        return framework instanceof WdioJasmineTestFramework ? framework.runningHook() : null
     }
 
     private static platformIndex() {
@@ -200,12 +208,16 @@ export default class UploadAttachmentModule extends BaseModule {
      * reads `level` — so it reuses whichever test/hook uuid is current and the binary
      * substitutes the build id downstream.
      */
-    private resolveTarget(instance: TestFrameworkInstance, options?: AttachmentOptions): { level: AttachmentLevel, uuid: string, testFrameworkState: string } | null {
-        const testFrameworkState = instance.getCurrentTestState().toString().split('.')[1] ?? ''
-        const inHook = CLIUtils.matchHookRegex(testFrameworkState)
+    private resolveTarget(
+        instance: TestFrameworkInstance,
+        options?: AttachmentOptions,
+        jasmineHook?: { uuid: string, state: string } | null
+    ): { level: AttachmentLevel, uuid: string, testFrameworkState: string } | null {
+        const testFrameworkState = jasmineHook?.state ?? instance.getCurrentTestState().toString().split('.')[1] ?? ''
+        const inHook = !jasmineHook && CLIUtils.matchHookRegex(testFrameworkState)
         const hook = inHook ? WdioMochaTestFramework.lastActiveHook(instance, WdioMochaTestFramework.KEY_HOOK_LAST_STARTED) : null
-        const hookUuid = hook ? hook[TestFrameworkConstants.KEY_HOOK_ID] as string : ''
-        const testUuid = TestFramework.getState(instance, TestFrameworkConstants.KEY_TEST_UUID) as string
+        const hookUuid = jasmineHook?.uuid ?? (hook ? hook[TestFrameworkConstants.KEY_HOOK_ID] as string : '')
+        const testUuid = jasmineHook ? '' : TestFramework.getState(instance, TestFrameworkConstants.KEY_TEST_UUID) as string
 
         const uuid = hookUuid || testUuid
         if (!uuid) {

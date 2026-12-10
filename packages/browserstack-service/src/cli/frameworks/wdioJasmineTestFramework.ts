@@ -82,6 +82,8 @@ export default class WdioJasmineTestFramework extends TestFramework {
     // beforeAll/afterAll never overlap, so a hook's uid (its title) is unique while it is open.
     #hookInstances = new Map<string, TestFrameworkInstance>()
     #openHook: TestFrameworkInstance | null = null
+    // Set as the reporter sees the hook start, ahead of the queue, so a call from the hook body finds it
+    #runningHook: { instance: TestFrameworkInstance, uid: string, key: string } | null = null
     #lastSpec: TestFrameworkInstance | null = null
     // WebDriver command logs go to the spec the service's latest beforeTest/beforeHook named, resolved by
     // fullName when the command fires. A pending or excluded spec runs neither hook, so it never takes them;
@@ -109,6 +111,15 @@ export default class WdioJasmineTestFramework extends TestFramework {
     /** The state the reporter reports a hook in: BEFORE_ALL/AFTER_ALL, else NONE (each-hooks are not reported). */
     static reporterHookState(hookTitle: string | undefined): State {
         return WdioJasmineTestFramework.#hookState(getHookType(String(hookTitle ?? '').toLowerCase())) ?? TestFrameworkState.NONE
+    }
+
+    /** The beforeAll/afterAll running now, for `uploadAttachment`: jasmine has no spec instance before its first spec. */
+    runningHook() {
+        const running = this.#runningHook
+        if (!running) {
+            return null
+        }
+        return { instance: running.instance, uuid: TestFramework.getState(running.instance, TestFrameworkConstants.KEY_HOOK_ID) as string, state: running.key }
     }
 
     setTestHubModule(testHub: TestHubModule | null | undefined) {
@@ -295,6 +306,7 @@ export default class WdioJasmineTestFramework extends TestFramework {
             // The session event is keyed by KEY_TEST_UUID: it links the hook run to its Automate session and platform
             instance.updateData(TestFrameworkConstants.KEY_TEST_UUID, hookId)
             this.#hookInstances.set(hookStats.uid, instance)
+            this.#runningHook = { instance, uid: hookStats.uid, key }
 
             const emitHook = shouldProcessEventForTesthub('HookRunStarted')
             this.#enqueue(`${key}/PRE`, async () => {
@@ -318,6 +330,9 @@ export default class WdioJasmineTestFramework extends TestFramework {
                 return
             }
             this.#hookInstances.delete(hookStats.uid)
+            if (this.#runningHook?.uid === hookStats.uid) {
+                this.#runningHook = null
+            }
             const key = getHookType(String(hookStats.title ?? '').toLowerCase())
 
             const state = hookStats.state
@@ -488,7 +503,7 @@ export default class WdioJasmineTestFramework extends TestFramework {
         return {
             failure: [{ backtrace: [removeAnsiColors(error.message), removeAnsiColors(error.stack || '')] }],
             failureReason: removeAnsiColors(error.message),
-            failureType: error.message === null ? null : error.message.toString().match(/AssertionError/) ? 'AssertionError' : 'UnhandledError',
+            failureType: error.message === null || error.message === undefined ? null : error.message.toString().match(/AssertionError/) ? 'AssertionError' : 'UnhandledError',
         }
     }
 

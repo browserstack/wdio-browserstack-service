@@ -4,10 +4,7 @@ import { describe, expect, it, vi, beforeEach, afterEach, beforeAll, afterAll } 
 import type { StdLog } from '../src/index.js'
 
 import TestReporter from '../src/reporter.js'
-import { BrowserstackCLI } from '../src/cli/index.js'
 import WdioJasmineTestFramework from '../src/cli/frameworks/wdioJasmineTestFramework.js'
-import { TestFrameworkState } from '../src/cli/states/testFrameworkState.js'
-import { HookState } from '../src/cli/states/hookState.js'
 import * as utils from '../src/util.js'
 import * as bstackLogger from '../src/bstackLogger.js'
 import { BrowserstackCLI } from '../src/cli/index.js'

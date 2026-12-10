@@ -187,6 +187,13 @@ describe('WdioJasmineTestFramework', () => {
         expect(dispatches[1].data.test_failure_type).toBe('AssertionError')
     })
 
+    it('reports a failure whose error has no message without throwing', async () => {
+        reporterTestStart(testStats(), context())
+        reporterTestEnd(testStats({ state: 'failed', error: { stack: 'at x' } }), context())
+        await drain()
+        expect(dispatches[1].data).toMatchObject({ test_result: 'failed', test_failure_reason: '', test_failure_type: null })
+    })
+
     it('gives overlapping specs distinct instances and closes each on its own uuid', async () => {
         reporterTestStart(testStats({ uid: 'a' }), context())
         reporterTestStart(testStats({ uid: 'b', title: 'b', fullTitle: 'Nested outer b' }), context())
@@ -254,6 +261,26 @@ describe('WdioJasmineTestFramework', () => {
             hook_failure_reason: 'boom',
             hook_failure_type: 'UnhandledError',
         })
+    })
+
+    it('exposes the running beforeAll/afterAll for uploadAttachment until the reporter ends it', async () => {
+        expect(framework.runningHook()).toBeNull()
+        const before = hookStats('"before all" hook')
+        reporterHookStart(before, context())
+        const running = framework.runningHook()
+        expect(running?.state).toBe('BEFORE_ALL')
+        reporterHookEnd({ ...before, state: 'passed', end: new Date() })
+        expect(framework.runningHook()).toBeNull()
+        await drain()
+        const started = (dispatches[0].data.test_hooks_started as Record<string, Record<string, unknown>[]>).BEFORE_ALL[0]
+        expect(running?.uuid).toBe(started.hook_id)
+        expect(running?.instance).toBe(dispatches[0].args.instance)
+    })
+
+    it('exposes no running hook for an each-hook or a hook outside any describe', () => {
+        reporterHookStart(hookStats('"before each" hook'), context())
+        reporterHookStart(hookStats('"before all" hook'), context([]))
+        expect(framework.runningHook()).toBeNull()
     })
 
     it('never reports each-hooks, or a hook outside any describe', async () => {
