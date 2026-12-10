@@ -23,6 +23,7 @@ import {
     isFalse,
     isTurboScale,
     shouldAddServiceVersion,
+    getTestPlanId,
     isObject,
     isSafeKey,
 } from '../util.js'
@@ -49,7 +50,7 @@ const CLI_DOWNLOAD_TMP_SUFFIX = '.zip'
 export class CLIUtils {
     static automationFrameworkDetail = {}
     static testFrameworkDetail = {}
-    static CLISupportedFrameworks = ['mocha', 'cucumber']
+    static CLISupportedFrameworks = ['mocha', 'cucumber', 'jasmine']
 
     static isDevelopmentEnv() {
         return process.env.BROWSERSTACK_CLI_ENV === 'development'
@@ -118,7 +119,10 @@ export class CLIUtils {
             )
         const observabilityOptions: TestObservabilityOptions =
             options.testObservabilityOptions || {}
-        const testManagementOptions = this.getTestManagementOptions(options.testManagementOptions)
+        const testManagementOptions = this.getTestManagementOptions({
+            ...options.testManagementOptions,
+            testPlanId: getTestPlanId(options as BrowserstackConfig & Options.Testrunner),
+        })
         const binconfig: Record<string, unknown> = {
             userName: observabilityOptions.user || config.user,
             accessKey: observabilityOptions.key || config.key,
