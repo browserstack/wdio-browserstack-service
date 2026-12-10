@@ -9,8 +9,6 @@ import { HookState } from '../../src/cli/states/hookState.js'
 import type TestFrameworkInstance from '../../src/cli/instances/testFrameworkInstance.js'
 import TestHubModule from '../../src/cli/modules/testHubModule.js'
 
-vi.spyOn(bstackLogger.BStackLogger, 'logToFile').mockImplementation(() => {})
-
 const SUITE_FILE = path.join(process.cwd(), 'test/p2/nested.spec.js')
 const BEFORE_ALL_REASON = 'Not run because a beforeAll function failed. The beforeAll failure will be reported on the suite that caused it.'
 
@@ -78,6 +76,7 @@ describe('WdioJasmineTestFramework', () => {
     }
 
     beforeEach(() => {
+        vi.spyOn(bstackLogger.BStackLogger, 'logToFile').mockImplementation(() => {})
         process.env.BROWSERSTACK_OBSERVABILITY = 'true'
         framework = new WdioJasmineTestFramework(['WebdriverIO-jasmine'], { 'WebdriverIO-jasmine': '9.39.0' }, 'bin-session')
         dispatches = []
@@ -105,6 +104,7 @@ describe('WdioJasmineTestFramework', () => {
     afterEach(() => {
         vi.restoreAllMocks()
         delete process.env.BROWSERSTACK_OBSERVABILITY
+        delete process.env.TEST_ANALYTICS_ID
     })
 
     it('sends legacy identity for a spec, char-for-char with the CP0 TestRun', async () => {
