@@ -49,7 +49,13 @@ import {
     APP_ALLY_ISSUES_ENDPOINT,
     TEST_REPORTING_PROJECT_NAME,
     CLI_DEBUG_LOGS_FILE,
-    WDIO_NAMING_PREFIX
+    WDIO_NAMING_PREFIX,
+    BUILD_START_RETRY_STATUS_CODES,
+    BUILD_START_NEVER_SENT_ERROR_CODES,
+    BUILD_START_RETRY_DELAYS_MS,
+    BUILD_START_RETRY_JITTER,
+    BUILD_START_TOTAL_BUDGET_MS,
+    BUILD_START_ATTEMPT_MARGIN_MS
 } from './constants.js'
 import CrashReporter from './crash-reporter.js'
 import { BStackLogger } from './bstackLogger.js'
@@ -385,6 +391,62 @@ export const getCentralUser = (): Partial<CentralUser> => {
     }
 }
 
+const getNeverSentErrorCode = (error: unknown, depth = 5): string | undefined => {
+    const err = error as { code?: unknown, cause?: unknown } | null | undefined
+    if (!err || depth <= 0) {
+        return undefined
+    }
+    if (typeof err.code === 'string' && BUILD_START_NEVER_SENT_ERROR_CODES.includes(err.code)) {
+        return err.code
+    }
+    return getNeverSentErrorCode(err.cause, depth - 1)
+}
+
+const parseRetryAfterMs = (value?: string | string[]) => {
+    const trimmed = (Array.isArray(value) ? value[0] : value)?.trim()
+    if (!trimmed) {
+        return undefined
+    }
+    if (/^\d+$/.test(trimmed)) {
+        return Number(trimmed) * 1000
+    }
+    if (!/[a-z]/i.test(trimmed)) {
+        return undefined
+    }
+    const date = Date.parse(trimmed)
+    return Number.isNaN(date) ? undefined : Math.max(0, date - Date.now())
+}
+
+/**
+ * POST the build start, retrying only while the build cannot have been created. Once
+ * retries run out, the last error is thrown, as a single attempt would.
+ */
+export async function postBuildStartWithRetry<T>(url: string, options: Record<string, any>): Promise<T> {
+    const startedAt = Date.now()
+    for (let attempt = 1; ; attempt++) {
+        try {
+            return await got.post(url, options).json<T>()
+        } catch (error: any) {
+            // got rejects a non-2xx status with an HTTPError carrying the response
+            const statusCode: number | undefined = error?.response?.statusCode
+            const reason = statusCode !== undefined
+                ? BUILD_START_RETRY_STATUS_CODES.includes(statusCode) ? `HTTP ${statusCode}` : undefined
+                : getNeverSentErrorCode(error)
+            const baseDelay = BUILD_START_RETRY_DELAYS_MS[attempt - 1]
+            if (!reason || baseDelay === undefined) {
+                throw error
+            }
+            const retryAfterMs = statusCode !== undefined ? parseRetryAfterMs(error.response.headers?.['retry-after']) : undefined
+            const waitMs = Math.round(retryAfterMs ?? baseDelay * (1 + (Math.random() * 2 - 1) * BUILD_START_RETRY_JITTER))
+            if (Date.now() + waitMs + BUILD_START_ATTEMPT_MARGIN_MS > startedAt + BUILD_START_TOTAL_BUDGET_MS) {
+                throw error
+            }
+            BStackLogger.warn(`[Start_Build] Attempt ${attempt} failed with ${reason}, retrying in ${waitMs}ms`)
+            await sleep(waitMs)
+        }
+    }
+}
+
 export const launchTestSession = PerformanceTester.measureWrapper(PERFORMANCE_SDK_EVENTS.TESTHUB_EVENTS.START, o11yErrorHandler(async function launchTestSession(options: BrowserstackConfig & Options.Testrunner, config: Options.Testrunner, bsConfig: UserConfig, bStackConfig: BrowserStackConfig, accessibilityAutomation: boolean | null) {
     const launchBuildUsage = UsageStats.getInstance().launchBuildUsage
     launchBuildUsage.triggered()
@@ -448,12 +510,12 @@ export const launchTestSession = PerformanceTester.measureWrapper(PERFORMANCE_SD
 
     try {
         const url = `${APIUtils.DATA_ENDPOINT}/api/v2/builds`
-        const response: LaunchResponse = await got.post(url, {
+        const response = await postBuildStartWithRetry<LaunchResponse>(url, {
             ...DEFAULT_REQUEST_CONFIG,
             username: getObservabilityUser(options, config),
             password: getObservabilityKey(options, config),
             json: data
-        }).json()
+        })
         delete data?.accessibility?.settings?.includeEncodedExtension
         BStackLogger.debug(`[Start_Build] Success response: ${JSON.stringify(response)}`)
         BStackLogger.debug(`Test Plan Id sent in request: ${getTestPlanId(options)}`)
