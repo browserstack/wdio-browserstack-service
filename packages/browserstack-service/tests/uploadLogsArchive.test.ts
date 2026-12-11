@@ -30,11 +30,11 @@ const readArchiveEntry = async (gz: Buffer, entryName: string): Promise<string> 
     let content = ''
     await list({
         file: tarPath,
-        onentry: (e) => {
+        onEntry: async (e) => {
             if (String(e.path) !== entryName) {
                 return
             }
-            e.on('data', (chunk: Buffer) => { content += chunk.toString('utf8') })
+            content = await e.text()
         }
     })
     fs.rmSync(workDir, { recursive: true, force: true })
@@ -47,7 +47,7 @@ const readArchiveEntries = async (gz: Buffer) => {
     fs.writeFileSync(tarPath, zlib.gunzipSync(gz))
 
     const entries: string[] = []
-    await list({ file: tarPath, onentry: (e) => entries.push(String(e.path)) })
+    await list({ file: tarPath, onEntry: (e) => { entries.push(String(e.path)) } })
     fs.rmSync(workDir, { recursive: true, force: true })
     return entries
 }
