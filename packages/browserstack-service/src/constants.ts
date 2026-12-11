@@ -259,6 +259,31 @@ export const STOP_BUILD_ATTEMPT_TIMEOUT_MS = 10000
 export const STOP_BUILD_TOTAL_BUDGET_MS = 30000
 export const STOP_BUILD_BACKOFF_BASE_MS = 1000
 
+// Build start is retried only when the build cannot have been created: the server reported
+// an overload or a gateway failure, or the request never left the machine. A dropped
+// connection or a timeout is not retried, since the build may already exist and a second
+// POST would create a duplicate.
+export const BUILD_START_RETRY_STATUS_CODES = [429, 500, 502, 503, 504, 521, 522, 524]
+export const BUILD_START_NEVER_SENT_ERROR_CODES = [
+    'ENOTFOUND',
+    'EAI_AGAIN',
+    'ECONNREFUSED',
+    'ENETUNREACH',
+    'EHOSTUNREACH',
+    'SELF_SIGNED_CERT_IN_CHAIN',
+    'DEPTH_ZERO_SELF_SIGNED_CERT',
+    'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+    'UNABLE_TO_GET_ISSUER_CERT',
+    'UNABLE_TO_GET_ISSUER_CERT_LOCALLY'
+]
+// One wait per retry, before it; each is varied by up to BUILD_START_RETRY_JITTER either way.
+export const BUILD_START_RETRY_DELAYS_MS = [1000, 3000, 6000]
+export const BUILD_START_RETRY_JITTER = 0.2
+// The run waits on build start, so all attempts together are capped. A retry is only made
+// if its wait plus BUILD_START_ATTEMPT_MARGIN_MS for the request still fits.
+export const BUILD_START_TOTAL_BUDGET_MS = 12000
+export const BUILD_START_ATTEMPT_MARGIN_MS = 1000
+
 // uploadAttachment is called from inside the customer's test body, so the wait for the
 // binary's ack is bounded: the event is already on the wire when the timer fires, and a
 // wedged binary must not stall the test that called us.
