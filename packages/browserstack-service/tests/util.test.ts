@@ -898,6 +898,195 @@ describe('launchTestSession', () => {
     })
 })
 
+describe('postBuildStartWithRetry', () => {
+    const url = 'https://collector.example/api/v2/builds'
+    const options = { json: { name: 'build' } }
+    const start = new Date('2020-01-01').getTime()
+    let warnSpy: ReturnType<typeof vi.spyOn>
+    let callTimes: number[]
+
+    const httpError = (statusCode: number, headers: Record<string, string> = {}, body = '{}') => () => Promise.reject(
+        Object.assign(new Error(`Response code ${statusCode}`), { name: 'HTTPError', code: 'ERR_NON_2XX_3XX_RESPONSE', response: { statusCode, headers, body } }))
+    const requestError = (code: string, message = code) => () => Promise.reject(Object.assign(new Error(message), { name: 'RequestError', code }))
+    const ok = (body: unknown = {}) => () => Promise.resolve(body)
+    const mockGot = (...results: Array<() => Promise<unknown>>) => {
+        callTimes = []
+        vi.mocked(got).post = vi.fn().mockImplementation(() => ({
+            json: () => {
+                callTimes.push(Date.now())
+                const next = results.length > 1 ? results.shift()! : results[0]
+                return next()
+            }
+        })) as any
+    }
+    const run = async (promise: Promise<unknown>) => {
+        const settled = promise.then((value) => ({ value }), (error) => ({ error }))
+        await vi.runAllTimersAsync()
+        return settled as Promise<{ value?: any, error?: any }>
+    }
+
+    beforeEach(() => {
+        vi.useFakeTimers().setSystemTime(new Date('2020-01-01'))
+        vi.spyOn(Math, 'random').mockReturnValue(0.5)
+        warnSpy = vi.spyOn(bstackLogger.BStackLogger, 'warn')
+    })
+
+    afterEach(() => {
+        vi.mocked(Math.random).mockRestore()
+        warnSpy.mockRestore()
+    })
+
+    it('makes a single request when the first attempt succeeds', async () => {
+        mockGot(ok({ jwt: 'jwt' }))
+        const { value } = await run(utils.postBuildStartWithRetry(url, options))
+        expect(value).toEqual({ jwt: 'jwt' })
+        expect(callTimes).toHaveLength(1)
+        expect(vi.mocked(got).post).toHaveBeenCalledWith(url, options)
+        expect(warnSpy).not.toHaveBeenCalled()
+    })
+
+    it('retries a 500 and returns the next success', async () => {
+        mockGot(httpError(500), ok({ jwt: 'jwt' }))
+        const { value } = await run(utils.postBuildStartWithRetry(url, options))
+        expect(value).toEqual({ jwt: 'jwt' })
+        expect(callTimes).toEqual([start, start + 1000])
+        expect(warnSpy).toHaveBeenCalledWith('[Start_Build] Attempt 1 failed with HTTP 500, retrying in 1000ms')
+    })
+
+    it.each([429, 502, 503, 504, 521, 522, 524])('retries HTTP %i', async (code) => {
+        mockGot(httpError(code), ok())
+        await run(utils.postBuildStartWithRetry(url, options))
+        expect(callTimes).toHaveLength(2)
+    })
+
+    it('waits for Retry-After seconds instead of the backoff on an HTML 503', async () => {
+        mockGot(httpError(503, { 'retry-after': '2', 'content-type': 'text/html' }, '<html>503</html>'), ok())
+        const promise = utils.postBuildStartWithRetry(url, options)
+        await vi.advanceTimersByTimeAsync(1999)
+        expect(callTimes).toHaveLength(1)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(callTimes).toHaveLength(2)
+        await promise
+        expect(warnSpy).toHaveBeenCalledWith('[Start_Build] Attempt 1 failed with HTTP 503, retrying in 2000ms')
+    })
+
+    it('waits until a Retry-After HTTP date', async () => {
+        mockGot(httpError(503, { 'retry-after': new Date(start + 4000).toUTCString() }), ok())
+        await run(utils.postBuildStartWithRetry(url, options))
+        expect(callTimes[1] - callTimes[0]).toBe(4000)
+    })
+
+    it.each(['1.5', '-1'])('uses the backoff when Retry-After is %s (neither seconds nor a date)', async (retryAfter) => {
+        mockGot(httpError(503, { 'retry-after': retryAfter }), ok())
+        await run(utils.postBuildStartWithRetry(url, options))
+        expect(callTimes[1] - callTimes[0]).toBe(1000)
+    })
+
+    it('does not retry when Retry-After does not fit in the budget', async () => {
+        mockGot(httpError(503, { 'retry-after': '30' }))
+        const { error } = await run(utils.postBuildStartWithRetry(url, options))
+        expect(error.response.statusCode).toBe(503)
+        expect(callTimes).toHaveLength(1)
+        expect(warnSpy).not.toHaveBeenCalled()
+    })
+
+    it('makes at most 4 attempts, waiting 1000, 3000 and 6000ms, and throws the last error', async () => {
+        let attempt = 0
+        mockGot(() => httpError(500, {}, `{"attempt":${++attempt}}`)())
+        const { error } = await run(utils.postBuildStartWithRetry(url, options))
+        expect(callTimes).toEqual([start, start + 1000, start + 4000, start + 10000])
+        expect(error.response.body).toBe('{"attempt":4}')
+        expect(warnSpy.mock.calls.map(([message]) => message)).toEqual([
+            '[Start_Build] Attempt 1 failed with HTTP 500, retrying in 1000ms',
+            '[Start_Build] Attempt 2 failed with HTTP 500, retrying in 3000ms',
+            '[Start_Build] Attempt 3 failed with HTTP 500, retrying in 6000ms'
+        ])
+    })
+
+    it.each([[0, 800], [1, 1200]])('varies the wait by up to 20%% (random %f gives %ims)', async (random, expectedWait) => {
+        vi.mocked(Math.random).mockReturnValue(random)
+        mockGot(httpError(500), ok())
+        await run(utils.postBuildStartWithRetry(url, options))
+        expect(callTimes[1] - callTimes[0]).toBe(expectedWait)
+    })
+
+    it('stops retrying once the next attempt would end past 12s from the first', async () => {
+        mockGot(() => new Promise((_resolve, reject) => setTimeout(() => httpError(500)().catch(reject), 1500)))
+        const { error } = await run(utils.postBuildStartWithRetry(url, options))
+        // Attempts start at 0, 2.5s and 7s; a fourth after 8.5s + 6s would pass the budget.
+        expect(callTimes.map((time) => time - callTimes[0])).toEqual([0, 2500, 7000])
+        expect(error.response.statusCode).toBe(500)
+    })
+
+    it.each([400, 401, 403, 404, 409, 422, 501, 505])('does not retry HTTP %i', async (code) => {
+        mockGot(httpError(code))
+        const { error } = await run(utils.postBuildStartWithRetry(url, options))
+        expect(error.response.statusCode).toBe(code)
+        expect(callTimes).toHaveLength(1)
+    })
+
+    it.each([
+        ['a timeout', requestError('ETIMEDOUT', 'Timeout awaiting \'request\' for 1000ms')],
+        ['a connection reset', requestError('ECONNRESET', 'read ECONNRESET')],
+        ['a broken pipe', requestError('EPIPE')],
+        ['a socket hang up', requestError('ECONNRESET', 'socket hang up')],
+        ['an unparsable 200 body', () => Promise.reject(Object.assign(new Error('Unexpected token <'), { name: 'ParseError', code: 'ERR_BODY_PARSE_FAILURE', response: { statusCode: 200, headers: {} } }))],
+        ['an error without a code', () => Promise.reject(new Error('boom'))]
+    ])('does not retry %s', async (_label, result) => {
+        mockGot(result)
+        const { error } = await run(utils.postBuildStartWithRetry(url, options))
+        expect(error).toBeDefined()
+        expect(callTimes).toHaveLength(1)
+        expect(warnSpy).not.toHaveBeenCalled()
+    })
+
+    it.each([
+        'ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH',
+        'SELF_SIGNED_CERT_IN_CHAIN', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+        'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY'
+    ])('retries a request that was never sent (%s)', async (code) => {
+        mockGot(requestError(code), ok())
+        await run(utils.postBuildStartWithRetry(url, options))
+        expect(callTimes).toHaveLength(2)
+        expect(warnSpy).toHaveBeenCalledWith(`[Start_Build] Attempt 1 failed with ${code}, retrying in 1000ms`)
+    })
+
+    it('throws the last error once a never-sent request has used all attempts', async () => {
+        let attempt = 0
+        mockGot(() => requestError('ENOTFOUND', `getaddrinfo ENOTFOUND attempt ${++attempt}`)())
+        const { error } = await run(utils.postBuildStartWithRetry(url, options))
+        expect(callTimes).toHaveLength(4)
+        expect(error.message).toBe('getaddrinfo ENOTFOUND attempt 4')
+    })
+
+    describe('through launchTestSession', () => {
+        beforeEach(() => {
+            vi.mocked(gitRepoInfo).mockReturnValue({} as any)
+            vi.spyOn(testHubUtils, 'getProductMapForBuildStartCall').mockReturnValue({})
+        })
+
+        const launch = () => run(launchTestSession({ framework: 'framework' } as any, {}, {}, {}) as Promise<any>)
+
+        it('gives the caller the same result after exhausted retries as after a single failed attempt', async () => {
+            mockGot(httpError(400))
+            const single = await launch()
+            expect(callTimes).toHaveLength(1)
+
+            mockGot(httpError(503, { 'retry-after': '0' }))
+            const retried = await launch()
+            expect(callTimes).toHaveLength(4)
+            expect(retried).toEqual(single)
+            expect(retried.value).toBeNull()
+        })
+
+        it('returns the build once a retry succeeds', async () => {
+            mockGot(requestError('ECONNREFUSED'), ok({ build_hashed_id: 'build_id', jwt: 'jwt' }))
+            const { value } = await launch()
+            expect(value).toEqual({ build_hashed_id: 'build_id', jwt: 'jwt' })
+        })
+    })
+})
+
 describe('getLogTag', () => {
 
     it('return correct tag', () => {
