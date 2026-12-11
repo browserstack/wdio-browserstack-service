@@ -1072,6 +1072,88 @@ describe('launchTestSession', () => {
         const body = JSON.parse(reqOptions.body)
         expect(body.test_management).toEqual({ test_plan_id: undefined })
     })
+
+    describe('build start retry', () => {
+        const okBody = { build_hashed_id: 'build_id', jwt: 'jwt' }
+        const useBackoffTimers = () => {
+            vi.useRealTimers()
+            vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] }).setSystemTime(new Date('2020-01-01'))
+        }
+        const startBuild = async () => {
+            const promise = launchTestSession({ framework: 'framework' } as any, {}, {}, {})
+            await vi.advanceTimersByTimeAsync(60000)
+            return promise
+        }
+
+        beforeEach(() => {
+            useBackoffTimers()
+            vi.mocked(fetch).mockReset()
+            vi.mocked(testHubUtils.logBuildError).mockClear()
+            vi.spyOn(testHubUtils, 'getProductMapForBuildStartCall').mockReturnValue({})
+        })
+
+        afterEach(() => {
+            vi.mocked(fetch).mockReset()
+            vi.useFakeTimers({ toFake: ['Date'] }).setSystemTime(new Date('2020-01-01'))
+        })
+
+        it('retries a 5xx and returns the later success', async () => {
+            vi.mocked(fetch)
+                .mockResolvedValueOnce(Response.json({}, { status: 503, headers: { 'Retry-After': '1' } }))
+                .mockResolvedValueOnce(Response.json(okBody))
+
+            const result: any = await startBuild()
+
+            expect(fetch).toHaveBeenCalledTimes(2)
+            expect(result).toEqual(okBody)
+        })
+
+        it('stops after 3 attempts on a persistent 5xx and keeps the existing failure path', async () => {
+            vi.mocked(fetch).mockImplementation(async () => new Response('<html>Bad Gateway</html>', { status: 502 }))
+
+            const result = await startBuild()
+
+            expect(fetch).toHaveBeenCalledTimes(3)
+            expect(result).toBeNull()
+            expect(testHubUtils.logBuildError).toHaveBeenCalledTimes(1)
+        })
+
+        it('retries a timeout', async () => {
+            vi.mocked(fetch)
+                .mockRejectedValueOnce(Object.assign(new TypeError('fetch failed'), { cause: { code: 'UND_ERR_CONNECT_TIMEOUT' } }))
+                .mockResolvedValueOnce(Response.json(okBody))
+
+            const result: any = await startBuild()
+
+            expect(fetch).toHaveBeenCalledTimes(2)
+            expect(result).toEqual(okBody)
+        })
+
+        it.each([400, 401, 403, 404, 429])('does not retry HTTP %i', async (status) => {
+            vi.mocked(fetch).mockImplementation(async () => Response.json({ errors: [] }, { status }))
+
+            await startBuild()
+
+            expect(fetch).toHaveBeenCalledTimes(1)
+        })
+
+        it('does not retry a connection error', async () => {
+            vi.mocked(fetch).mockRejectedValue(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }))
+
+            const result = await startBuild()
+
+            expect(fetch).toHaveBeenCalledTimes(1)
+            expect(result).toBeNull()
+        })
+
+        it('gives up when Retry-After would exceed the retry window', async () => {
+            vi.mocked(fetch).mockImplementation(async () => Response.json({}, { status: 503, headers: { 'Retry-After': '60' } }))
+
+            await startBuild()
+
+            expect(fetch).toHaveBeenCalledTimes(1)
+        })
+    })
 })
 
 describe('getLogTag', () => {

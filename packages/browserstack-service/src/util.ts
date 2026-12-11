@@ -49,7 +49,10 @@ import {
     STOP_BUILD_MAX_ATTEMPTS,
     STOP_BUILD_ATTEMPT_TIMEOUT_MS,
     STOP_BUILD_TOTAL_BUDGET_MS,
-    STOP_BUILD_BACKOFF_BASE_MS
+    STOP_BUILD_BACKOFF_BASE_MS,
+    BUILD_START_MAX_ATTEMPTS,
+    BUILD_START_RETRY_WINDOW_MS,
+    BUILD_START_BACKOFF_BASE_MS
 } from './constants.js'
 import CrashReporter from './crash-reporter.js'
 import { BStackLogger } from './bstackLogger.js'
@@ -380,6 +383,56 @@ export const processLaunchBuildResponse = (response: LaunchResponse, options: Br
     processAccessibilityResponse(response, options)
 }
 
+const TIMEOUT_ERROR_CODES = new Set(['UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'ETIMEDOUT'])
+
+const isTimeoutError = (error: unknown) => {
+    const err = error as { name?: string, code?: string, cause?: { code?: string } } | undefined
+    return err?.name === 'TimeoutError' || TIMEOUT_ERROR_CODES.has(err?.code ?? '') || TIMEOUT_ERROR_CODES.has(err?.cause?.code ?? '')
+}
+
+const parseRetryAfterMs = (value?: string | null) => {
+    if (!value) {
+        return undefined
+    }
+    if (/^\d+$/.test(value.trim())) {
+        return Number(value.trim()) * 1000
+    }
+    const date = Date.parse(value)
+    return Number.isNaN(date) ? undefined : Math.max(0, date - Date.now())
+}
+
+// A POST is only retried when the server failed (5xx) or the request timed out; anything else is final.
+export async function fetchBuildStartWithRetry(url: string, init: RequestInit): Promise<Response> {
+    const startedAt = Date.now()
+    for (let attempt = 1; ; attempt++) {
+        let response: Response | undefined
+        let error: unknown
+        try {
+            response = await fetch(url, init)
+            if (!(response.status >= 500) || attempt >= BUILD_START_MAX_ATTEMPTS) {
+                return response
+            }
+        } catch (err) {
+            if (!isTimeoutError(err) || attempt >= BUILD_START_MAX_ATTEMPTS) {
+                throw err
+            }
+            error = err
+        }
+        const base = BUILD_START_BACKOFF_BASE_MS * Math.pow(2, attempt - 1)
+        const retryAfterMs = parseRetryAfterMs(response?.headers?.get('retry-after'))
+        const waitMs = Math.max(base / 2 + Math.random() * base / 2, retryAfterMs ?? 0)
+        if (Date.now() - startedAt + waitMs > BUILD_START_RETRY_WINDOW_MS) {
+            if (response) {
+                return response
+            }
+            throw error
+        }
+        await response?.body?.cancel().catch(() => {})
+        BStackLogger.debug(`[Start_Build] Attempt ${attempt}/${BUILD_START_MAX_ATTEMPTS} failed (${response ? `HTTP ${response.status}` : describeErrorWithCause(error)}), retrying in ${Math.round(waitMs)}ms`)
+        await sleep(waitMs)
+    }
+}
+
 export const launchTestSession = PerformanceTester.measureWrapper(PERFORMANCE_SDK_EVENTS.TESTHUB_EVENTS.START, o11yErrorHandler(async function launchTestSession(options: BrowserstackConfig & Options.Testrunner, config: Options.Testrunner, bsConfig: UserConfig, bStackConfig: BrowserStackConfig, accessibilityAutomation?: boolean) {
     const launchBuildUsage = UsageStats.getInstance().launchBuildUsage
     launchBuildUsage.triggered()
@@ -445,7 +498,7 @@ export const launchTestSession = PerformanceTester.measureWrapper(PERFORMANCE_SD
             ...DEFAULT_REQUEST_CONFIG.headers,
             Authorization: `Basic ${encodedAuth}`,
         }
-        const response = await fetch(url, {
+        const response = await fetchBuildStartWithRetry(url, {
             method: 'POST',
             headers,
             body: JSON.stringify(data)

@@ -262,6 +262,10 @@ export const HELD_TEST_FINISH_RELEASE_TIMEOUT_MS = 5000
 export const STOP_BUILD_TOTAL_BUDGET_MS = 30000
 export const STOP_BUILD_BACKOFF_BASE_MS = 1000
 
+export const BUILD_START_MAX_ATTEMPTS = 3
+export const BUILD_START_RETRY_WINDOW_MS = 30000
+export const BUILD_START_BACKOFF_BASE_MS = 2000
+
 // uploadAttachment is called from inside the customer's test body, so the wait for the
 // binary's ack is bounded: the event is already on the wire when the timer fires, and a
 // wedged binary must not stall the test that called us.
