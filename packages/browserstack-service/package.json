@@ -68,7 +68,7 @@
     "git-repo-info": "^2.1.1",
     "gitconfiglocal": "^2.1.0",
     "glob": "^11.0.0",
-    "tar": "8.1.7",
+    "tar": "^8.1.7",
     "undici": "^6.24.0",
     "uuid": "^11.1.0",
     "webdriver": "^10.0.0",
