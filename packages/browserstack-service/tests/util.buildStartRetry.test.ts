@@ -64,9 +64,9 @@ describe('fetchBuildStartWithRetry against a real server', () => {
         expect(BStackLogger.warn).toHaveBeenCalledWith('[Start_Build] Attempt 1 failed with HTTP 503, retrying in 0ms')
     })
 
-    it('backs off about a second after a 500 without Retry-After', async () => {
+    it('backs off about a second after a 503 without Retry-After', async () => {
         const url = await listen([
-            (_req, res) => res.writeHead(500).end('{}'),
+            (_req, res) => res.writeHead(503).end('{}'),
             (_req, res) => res.writeHead(200).end('{}')
         ])
         const startedAt = Date.now()
@@ -84,10 +84,10 @@ describe('fetchBuildStartWithRetry against a real server', () => {
         expect(BStackLogger.warn).not.toHaveBeenCalled()
     })
 
-    it('does not resend a 401', async () => {
-        const url = await listen([(_req, res) => res.writeHead(401).end('{"message":"Unauthorized"}')])
+    it.each([401, 500])('does not resend a %i', async (code) => {
+        const url = await listen([(_req, res) => res.writeHead(code).end('{"message":"error"}')])
         const response = await fetchBuildStartWithRetry(url, init)
-        expect(response.status).toBe(401)
+        expect(response.status).toBe(code)
         expect(requests).toHaveLength(1)
     })
 
