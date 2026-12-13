@@ -262,11 +262,11 @@ export const HELD_TEST_FINISH_RELEASE_TIMEOUT_MS = 5000
 export const STOP_BUILD_TOTAL_BUDGET_MS = 30000
 export const STOP_BUILD_BACKOFF_BASE_MS = 1000
 
-// Build start is retried only when the build cannot have been created: the server reported
-// an overload or a gateway failure, or the request never left the machine. A dropped
-// connection or a timeout is not retried, since the build may already exist and a second
-// POST would create a duplicate.
-export const BUILD_START_RETRY_STATUS_CODES = [429, 500, 502, 503, 504, 521, 522, 524]
+// Build start is retried only when no build can exist yet: the request never left the
+// machine, or the server answered before creating one (429, 503, 521, 522). Build starts are
+// not deduplicated, and a 500, 502, 504 or 524, a dropped connection or a timeout can follow
+// a created build, so those are not retried.
+export const BUILD_START_RETRY_STATUS_CODES = [429, 503, 521, 522]
 export const BUILD_START_NEVER_SENT_ERROR_CODES = [
     'ENOTFOUND',
     'EAI_AGAIN',
