@@ -418,8 +418,9 @@ const parseRetryAfterMs = (value?: string | string[]) => {
 }
 
 /**
- * POST the build start, retrying only while the build cannot have been created. Once
- * retries run out, the last error is thrown, as a single attempt would.
+ * POST the build start, retrying only while no build can exist yet (see
+ * BUILD_START_RETRY_STATUS_CODES). Once retries run out, the last error is thrown, as a
+ * single attempt would.
  */
 export async function postBuildStartWithRetry<T>(url: string, options: Record<string, any>): Promise<T> {
     const startedAt = Date.now()
