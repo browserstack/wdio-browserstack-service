@@ -1131,6 +1131,8 @@ export default class BrowserstackService implements Services.ServiceInstance {
             // rest of the reloading test would go unscanned.
             const accessibilityModule = BrowserstackCLI.getInstance().modules?.[AccessibilityModule.MODULE_NAME] as AccessibilityModule | undefined
             accessibilityModule?.onSessionReload(oldSessionId, newSessionId)
+            const testHubModule = BrowserstackCLI.getInstance().modules?.TestHubModule as TestHubModule | undefined
+            await testHubModule?.onSessionReload(oldSessionId, newSessionId)
         }
 
         // The classic handler holds state exactly when its `before()` ran, which is the inverse of
