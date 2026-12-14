@@ -1,5 +1,11 @@
 # @wdio/browserstack-service
 
+## 10.1.2
+
+### Patch Changes
+
+- f4c928a: - Fixed tests excluded by `mochaOpts.grep` being reported as skipped or failed when a hook failed during the run.
+
 ## 10.1.1
 
 ### Patch Changes
