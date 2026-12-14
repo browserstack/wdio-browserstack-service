@@ -11,6 +11,12 @@ const HEAD_SHA = 'a3f1c9e2b7d4056f8e1a2b3c4d5e6f7089abcdef'
 const OLDER_SHA = 'b4e2d0f3c8e5167a9f2b3c4d5e6f708192bcdef0'
 const PARENT_SHA = 'c5f3e1a4d9f6278b0a3c4d5e6f7081a2b3cdef01'
 
+const headCommitReplies = {
+    [`log -1 --pretty=%B ${HEAD_SHA}`]: 'Add login',
+    [`log -1 --pretty=%an ${HEAD_SHA}`]: 'Ada',
+    [`log -1 --pretty=%cd --date=format:%Y-%m-%d ${HEAD_SHA}`]: '2026-12-01'
+}
+
 /**
  * Answer git calls from a map keyed by the space-joined arguments. Any other call fails.
  */
@@ -84,24 +90,57 @@ describe('testorchestration helpers', () => {
             }
         })
 
-        it('should skip a folder whose branch name carries shell syntax', () => {
+        it('should keep a branch name that only uses characters git allows', () => {
+            const branch = 'release/1.0+build@team,fix#12=final'
             stubGit({
-                'rev-parse --abbrev-ref HEAD': 'main;touch${IFS}/tmp/pwned.txt;echo${IFS}PWNED',
-                'rev-parse HEAD': HEAD_SHA
+                'rev-parse --abbrev-ref HEAD': branch,
+                'rev-parse HEAD': HEAD_SHA,
+                'symbolic-ref refs/remotes/origin/HEAD': 'refs/remotes/origin/main',
+                [`diff --name-only origin/main..${branch}`]: 'src/login.ts',
+                [`log origin/main..${branch} --pretty=%H`]: HEAD_SHA,
+                ...headCommitReplies
             })
 
-            expect(getGitMetadataForAISelection([process.cwd()])).toEqual([])
-            expect(gitArguments().some(argument => argument.includes('touch'))).toBe(false)
+            const [result] = getGitMetadataForAISelection([process.cwd()])
+
+            expect(result.filesChanged).toEqual(['src/login.ts'])
+            expect(result.authors).toEqual(['Ada'])
         })
 
-        it('should skip a folder whose branch name could be read as an option', () => {
+        it.each([
+            ['carries shell syntax', 'main;touch${IFS}/tmp/pwned.txt;echo${IFS}PWNED'],
+            ['could be read as an option', '-n']
+        ])('should compare against HEAD when the branch name %s', (_reason, branch) => {
             stubGit({
-                'rev-parse --abbrev-ref HEAD': '-n',
-                'rev-parse HEAD': HEAD_SHA
+                'rev-parse --abbrev-ref HEAD': branch,
+                'rev-parse HEAD': HEAD_SHA,
+                'symbolic-ref refs/remotes/origin/HEAD': 'refs/remotes/origin/main',
+                'diff --name-only origin/main..HEAD': 'src/login.ts',
+                'log origin/main..HEAD --pretty=%H': HEAD_SHA,
+                ...headCommitReplies
             })
 
-            expect(getGitMetadataForAISelection([process.cwd()])).toEqual([])
-            expect(spawnSync).toHaveBeenCalledTimes(2)
+            const [result] = getGitMetadataForAISelection([process.cwd()])
+
+            expect(result.filesChanged).toEqual(['src/login.ts'])
+            expect(result.authors).toEqual(['Ada'])
+            expect(gitArguments().some(argument => argument === branch || argument.endsWith(`..${branch}`))).toBe(false)
+        })
+
+        it('should skip unsafe local branches and use the first safe one as the base', () => {
+            stubGit({
+                'rev-parse --abbrev-ref HEAD': 'feature/login',
+                'rev-parse HEAD': HEAD_SHA,
+                'branch': '  $(id)\n  develop\n* feature/login',
+                'diff --name-only develop..feature/login': 'src/login.ts',
+                'log develop..feature/login --pretty=%H': HEAD_SHA,
+                ...headCommitReplies
+            })
+
+            const [result] = getGitMetadataForAISelection([process.cwd()])
+
+            expect(result.filesChanged).toEqual(['src/login.ts'])
+            expect(gitArguments().some(argument => argument.includes('id)'))).toBe(false)
         })
 
         it('should ignore unsafe base branches and fall back to recent commits', () => {
@@ -109,21 +148,19 @@ describe('testorchestration helpers', () => {
                 'rev-parse --abbrev-ref HEAD': 'feature/login',
                 'rev-parse HEAD': HEAD_SHA,
                 'symbolic-ref refs/remotes/origin/HEAD': 'refs/remotes/origin/main;id',
-                'branch': '* $(id)\n  feature/login',
+                'branch': '* $(id)\n  fix|id',
                 'branch -r': '  origin/`id`',
                 'log -10 --pretty=%H': HEAD_SHA,
                 [`log -1 --pretty=%P ${HEAD_SHA}`]: PARENT_SHA,
                 [`diff --name-only ${PARENT_SHA} ${HEAD_SHA}`]: 'src/login.ts',
-                [`log -1 --pretty=%B ${HEAD_SHA}`]: 'Add login',
-                [`log -1 --pretty=%an ${HEAD_SHA}`]: 'Ada',
-                [`log -1 --pretty=%cd --date=format:%Y-%m-%d ${HEAD_SHA}`]: '2026-12-01'
+                ...headCommitReplies
             })
 
             const [result] = getGitMetadataForAISelection([process.cwd()])
 
             expect(result.filesChanged).toEqual(['src/login.ts'])
             expect(result.authors).toEqual(['Ada'])
-            expect(gitArguments().some(argument => argument.includes('id)') || argument.includes(';id') || argument.includes('`'))).toBe(false)
+            expect(gitArguments().some(argument => argument.includes('id)') || argument.includes(';id') || argument.includes('|id') || argument.includes('`'))).toBe(false)
         })
     })
 
@@ -145,18 +182,18 @@ describe('testorchestration helpers', () => {
             'remote -v': 'origin\tgit@example.com:acme/app.git (fetch)\norigin\tgit@example.com:acme/app.git (push)'
         }
 
-        it('should count commits since the last tag', () => {
+        it.each(['v1.2.0', 'v1.0.0+build5'])('should count commits since the last tag %s', (tag) => {
             stubGit({
                 ...baseReplies,
-                'describe --tags --abbrev=0 --always': 'v1.2.0',
-                [`rev-list ${HEAD_SHA}..v1.2.0 --count`]: '4'
+                'describe --tags --abbrev=0 --always': tag,
+                [`rev-list ${HEAD_SHA}..${tag} --count`]: '4'
             })
 
             expect(getGitMetadata()).toMatchObject({
                 name: 'git',
                 sha: HEAD_SHA,
                 branch: 'main',
-                last_tag: 'v1.2.0',
+                last_tag: tag,
                 commits_since_last_tag: '4',
                 remotes: [{ name: 'origin', url: 'git@example.com:acme/app.git' }]
             })

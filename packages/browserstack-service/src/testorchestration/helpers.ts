@@ -9,7 +9,7 @@ const log = logger('wdio-browserstack-service:helpers')
 const MAX_GIT_META_DATA_SIZE_IN_BYTES = 512 * 1024 // 512 KB
 const MAX_GIT_OUTPUT_SIZE_IN_BYTES = 10 * 1024 * 1024 // 10 MB
 const MAX_GIT_REF_LENGTH = 256
-const SAFE_GIT_REF_PATTERN = /^[a-zA-Z0-9_./-]+$/
+const SAFE_GIT_REF_PATTERN = /^[a-zA-Z0-9_./+@,#=-]+$/
 
 /**
  * Check that a git ref (branch, tag or commit hash) is safe to pass to git as an argument.
@@ -251,17 +251,17 @@ function getBaseBranch(): string | null {
             // Symbolic ref might not exist
         }
 
-        // Fallback: use the first branch in local heads
+        // Fallback: use the first safe branch in local heads
         try {
             const branchesOutput = safeGitCommand(['branch'])
             const branches = branchesOutput.split('\n').filter(Boolean)
-            if (branches.length > 0) {
-                // Remove the '* ' from current branch if present and return first branch
-                const firstBranch = branches[0].replace(/^\*\s+/, '').trim()
-                if (isValidGitRef(firstBranch)) {
-                    return firstBranch
+            for (const branch of branches) {
+                // Remove the '* ' from current branch if present
+                const localBranch = branch.replace(/^\*\s+/, '').trim()
+                if (isValidGitRef(localBranch)) {
+                    return localBranch
                 }
-                log.debug(`Ignoring unsafe base branch name: ${firstBranch}`)
+                log.debug(`Ignoring unsafe base branch name: ${localBranch}`)
             }
         } catch (e) {
             // Branches might not exist
@@ -374,11 +374,14 @@ export function getGitMetadataForAISelection(folders: string[] = []): any[] {
             const latestCommit = safeGitCommand(['rev-parse', 'HEAD'])
             result.prId = latestCommit
 
-            if (!isValidGitRef(currentBranch) || !isValidGitRef(latestCommit)) {
-                log.warn(`Skipping folder ${folder}: unsafe branch name or commit hash (${currentBranch}, ${latestCommit})`)
+            if (!isValidGitRef(latestCommit)) {
+                log.warn(`Skipping folder ${folder}: unsafe commit hash (${latestCommit})`)
                 process.chdir(originalDir)
                 continue
             }
+
+            // HEAD names the same commit, so an unsafe branch name is never passed to git
+            const currentRef = isValidGitRef(currentBranch) ? currentBranch : 'HEAD'
 
             // Find base branch
             const baseBranch = getBaseBranch()
@@ -389,12 +392,12 @@ export function getGitMetadataForAISelection(folders: string[] = []): any[] {
             if (baseBranch) {
                 try {
                     // Get changed files between base branch and current branch
-                    const changedFilesOutput = safeGitCommand(['diff', '--name-only', `${baseBranch}..${currentBranch}`])
-                    log.debug(`Changed files between ${baseBranch} and ${currentBranch}: ${changedFilesOutput}`)
+                    const changedFilesOutput = safeGitCommand(['diff', '--name-only', `${baseBranch}..${currentRef}`])
+                    log.debug(`Changed files between ${baseBranch} and ${currentRef}: ${changedFilesOutput}`)
                     result.filesChanged = changedFilesOutput.split('\n').filter(f => f.trim())
 
                     // Get commits between base branch and current branch
-                    const commitsOutput = safeGitCommand(['log', `${baseBranch}..${currentBranch}`, '--pretty=%H'])
+                    const commitsOutput = safeGitCommand(['log', `${baseBranch}..${currentRef}`, '--pretty=%H'])
                     commits = commitsOutput.split('\n').filter(Boolean)
                 } catch (e) {
                     log.debug('Failed to get changed files from branch comparison. Falling back to recent commits.')
