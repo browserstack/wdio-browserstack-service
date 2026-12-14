@@ -953,6 +953,8 @@ export default class BrowserstackService implements Services.ServiceInstance {
             if (instance) {
                 AutomationFramework.setState(instance, AutomationFrameworkConstants.KEY_FRAMEWORK_SESSION_ID, newSessionId)
             }
+            const testHubModule = BrowserstackCLI.getInstance().modules?.TestHubModule as TestHubModule | undefined
+            await testHubModule?.onSessionReload(oldSessionId, newSessionId)
         }
 
         if (setSessionStatus) {
