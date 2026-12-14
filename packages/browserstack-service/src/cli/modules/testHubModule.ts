@@ -68,7 +68,10 @@ export default class TestHubModule extends BaseModule {
 
         Object.values(TestFrameworkState).forEach(state => {
             Object.values(HookState).forEach(hook => {
-                TestFramework.registerObserver(state, hook, this.onAllTestEvents.bind(this))
+                // Pass the event's own state: observers run one after another, and an earlier
+                // one that awaits (e.g. the Automate session rename after a mid-test reload) lets
+                // concurrent LOG events overwrite the instance's current state before this runs.
+                TestFramework.registerObserver(state, hook, (args: Record<string, unknown>) => this.onAllTestEvents(args, state, hook))
             })
         })
     }
@@ -89,11 +92,14 @@ export default class TestHubModule extends BaseModule {
         this.sendTestSessionEvent(args)
     }
 
-    onAllTestEvents(args: Record<string, unknown>) {
+    onAllTestEvents(args: Record<string, unknown>, dispatchedTestState?: State, dispatchedHookState?: State) {
         this.logger.debug('onAllTestEvents: Called after all test events from cli configured module!!!')
         const instance = args.instance as TestFrameworkInstance
-        const testState = instance.getCurrentTestState()
-        const hookState = instance.getCurrentHookState()
+        // The instance's current state is shared and moves with every tracked event, so prefer
+        // the state this observer was dispatched for. Otherwise a TEST/POST that reaches this
+        // observer after a LOG/POST landed is handled as a log and its finish is never sent.
+        const testState = dispatchedTestState ?? instance.getCurrentTestState()
+        const hookState = dispatchedHookState ?? instance.getCurrentHookState()
         const keyTestDeferred = TestFramework.getState(instance, TestFrameworkConstants.KEY_TEST_DEFERRED)
 
         // A NEW test is starting (INIT_TEST minted a fresh instance) — the previous test's
@@ -126,7 +132,7 @@ export default class TestHubModule extends BaseModule {
         ) {
             // Create a modified args object with updated test framework state
             instance.setCurrentTestState(TestFrameworkState.TEST)
-            this.onAllTestEvents(args)
+            this.onAllTestEvents(args, TestFrameworkState.TEST, hookState)
         }
 
         if (testState === TestFrameworkState.TEST || CLIUtils.matchHookRegex(testState.toString().split('.')[1])) {
@@ -154,7 +160,10 @@ export default class TestHubModule extends BaseModule {
                 this.pendingTestFinishes.set(deferUuid, { args, uuid: deferUuid })
                 this.logger.debug(`onAllTestEvents: deferred TEST/POST send past the after-each hook window (uuid=${deferUuid}, pending=${this.pendingTestFinishes.size})`)
             } else {
-                this.sendTestFrameworkEvent(args)
+                this.sendTestFrameworkEvent(args, {
+                    testFrameworkState: testState.toString().split('.')[1],
+                    testHookState: hookState.toString().split('.')[1]
+                })
             }
         }
     }

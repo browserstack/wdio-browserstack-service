@@ -1,5 +1,24 @@
 # @wdio/browserstack-service
 
+## 9.45.1
+
+### Patch Changes
+
+- 478c449: - Fixed a test being reported as timed out in Test Reporting & Analytics when it reloads the session mid-test and the `afterTest` hook writes console output.
+
+## 9.45.0
+
+### Minor Changes
+
+- cd33fe2: - Improved diagnostics when a test session fails to start.
+  - Fixed SDK telemetry events (`SDKFeaturePerformance`, `DriverInitFailure`) being recorded with day and month swapped on days 1–12 of the month.
+
+## 9.44.5
+
+### Patch Changes
+
+- c2f031b: - Accessibility: `includeTagsInTestingScope` and `excludeTagsInTestingScope` now also apply to Mocha `before`, `beforeEach`, `afterEach` and `after` hooks, so commands run in the hooks of an out-of-scope test are no longer scanned.
+
 ## 9.44.4
 
 ### Patch Changes
