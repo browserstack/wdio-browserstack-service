@@ -1,4 +1,5 @@
 import path from 'node:path'
+import { createRequire } from 'node:module'
 
 import type { Frameworks } from '@wdio/types'
 
@@ -21,7 +22,94 @@ interface MochaRuntimeTest {
     state?: string
     body?: string
     file?: string
+    fullTitle?: () => string
     parent?: { title?: string, parent?: unknown, tests?: unknown[], suites?: unknown[] }
+}
+
+// mocha skips grep-rejected tests silently: their `state` stays undefined exactly like a test
+// dropped by a failed hook, so the suite cascade must exclude them itself
+let mochaGrep: { matches: (title: string) => boolean, invert: boolean } | undefined
+
+interface MochaGrepTarget {
+    options: { grep?: unknown }
+    grep: (re: string) => unknown
+}
+
+// mocha is a dependency of the project's @wdio/mocha-framework, not of this service; resolving
+// from there finds the runner's Mocha even when it is not hoisted to the project root (pnpm)
+function mochaResolutionBases(): string[] {
+    const projectBase = path.join(process.cwd(), 'package.json')
+    const bases = [projectBase, import.meta.url]
+    try {
+        bases.unshift(createRequire(projectBase).resolve('@wdio/mocha-framework/package.json'))
+    } catch {
+        // not resolvable from the project root
+    }
+    return bases
+}
+
+function loadMochaPrototype(): MochaGrepTarget | undefined {
+    for (const base of mochaResolutionBases()) {
+        try {
+            const Mocha = createRequire(base)('mocha') as { prototype?: MochaGrepTarget }
+            if (typeof Mocha?.prototype?.grep === 'function') {
+                return Mocha.prototype
+            }
+        } catch {
+            // not resolvable from this location
+        }
+    }
+    return undefined
+}
+
+// the project's own Mocha builds the pattern, so it matches what the runner applies
+function compileWithMocha(grep: string): RegExp | undefined {
+    const proto = loadMochaPrototype()
+    if (!proto) {
+        return undefined
+    }
+    const target = Object.create(proto) as MochaGrepTarget
+    target.options = {}
+    target.grep(grep)
+    return target.options.grep instanceof RegExp ? target.options.grep : undefined
+}
+
+function regexMatcher(pattern: RegExp) {
+    return (title: string) => {
+        pattern.lastIndex = 0
+        return pattern.test(title)
+    }
+}
+
+// mirrors Mocha's constructor: `fgrep` (a literal substring) is applied after `grep` and wins
+export function setMochaGrep(mochaOpts?: { grep?: unknown, fgrep?: unknown, invert?: unknown }) {
+    mochaGrep = undefined
+    const invert = Boolean(mochaOpts?.invert)
+    const { grep, fgrep } = mochaOpts || {}
+    if (typeof fgrep === 'string' && fgrep.length > 0) {
+        mochaGrep = { matches: (title) => title.includes(fgrep), invert }
+    } else if (grep instanceof RegExp) {
+        mochaGrep = { matches: regexMatcher(grep), invert }
+    } else if (typeof grep === 'string' && grep.length > 0) {
+        try {
+            const pattern = compileWithMocha(grep)
+            if (pattern) {
+                mochaGrep = { matches: regexMatcher(pattern), invert }
+            } else {
+                BStackLogger.debug('Ignoring mocha grep for skip reporting: mocha could not be resolved to compile it')
+            }
+        } catch (err: unknown) {
+            BStackLogger.debug(`Ignoring mocha grep for skip reporting: ${err}`)
+        }
+    }
+}
+
+export function isExcludedByGrep(t: { fullTitle?: () => string }): boolean {
+    if (!mochaGrep || typeof t.fullTitle !== 'function') {
+        return false
+    }
+    const match = mochaGrep.matches(t.fullTitle())
+    return mochaGrep.invert ? match : !match
 }
 
 // tests that entered the CLI beforeTest lifecycle — those report their own finish
@@ -181,7 +269,7 @@ export async function reportSuiteSkipped(
     failure?: Frameworks.TestResult
 ): Promise<void> {
     for (const t of (suite.tests || []) as MochaRuntimeTest[]) {
-        if (t.state !== undefined) {
+        if (t.state !== undefined || isExcludedByGrep(t)) {
             continue
         }
         const parentTitle = t.parent?.title ?? ''
