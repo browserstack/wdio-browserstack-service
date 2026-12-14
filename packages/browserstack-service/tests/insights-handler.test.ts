@@ -10,6 +10,7 @@ import * as utils from '../src/util.js'
 import * as bstackLogger from '../src/bstackLogger.js'
 import { TESTOPS_SCREENSHOT_ENV } from '../src/constants.js'
 import { BrowserstackCLI } from '../src/cli/index.js'
+import { setMochaGrep } from '../src/cli/skipReporter.js'
 
 const log = logger('test')
 let insightsHandler: InsightsHandler
@@ -634,6 +635,38 @@ describe('afterHook', () => {
                 const hookFailure = { passed: false, skipped: false, error: new Error('hook boom') }
                 await insightsHandler.afterHook(hook as any, { passed: false } as any, hookFailure as any)
                 expect(insightsHandler['getRunData']).toHaveBeenLastCalledWith(suite.tests[0], 'TestRunFinished', hookFailure)
+            })
+        })
+
+        describe('tests rejected by mocha grep behind a failed hook', () => {
+            const selected = { title: 'selected', parent: { title: 'suite' }, fullTitle: () => 'suite selected' }
+            const rejected = { title: 'rejected', parent: { title: 'suite' }, fullTitle: () => 'suite rejected' }
+            const suite = { tests: [selected, rejected], suites: [] }
+            const hook = { parent: 'suite', title: '"before each" hook for "selected"', ctx: { test: { parent: suite } } }
+            const reportedTests = () => vi.mocked(insightsHandler['getRunData']).mock.calls.map(([t]) => t)
+
+            beforeEach(() => {
+                insightsHandler['_tests'] = {}
+                insightsHandler['listener'].hookFinished = vi.fn()
+                insightsHandler['listener'].testFinished = vi.fn()
+            })
+
+            afterEach(() => {
+                setMochaGrep(undefined)
+            })
+
+            it('are not reported', async () => {
+                setMochaGrep({ fgrep: 'selected' })
+                await insightsHandler.afterHook(hook as any, { passed: false } as any)
+                expect(insightsHandler['getRunData']).toHaveBeenCalledWith(selected, 'TestRunSkipped')
+                expect(reportedTests()).not.toContain(rejected)
+            })
+
+            it('are the only ones reported when the grep is inverted', async () => {
+                setMochaGrep({ grep: /selected/, invert: true })
+                await insightsHandler.afterHook(hook as any, { passed: false } as any)
+                expect(insightsHandler['getRunData']).toHaveBeenCalledWith(rejected, 'TestRunSkipped')
+                expect(reportedTests()).not.toContain(selected)
             })
         })
     })
