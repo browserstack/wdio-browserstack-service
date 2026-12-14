@@ -168,6 +168,15 @@ describe('TestHubModule session reload linking', () => {
         expect(testSessionEvent).not.toHaveBeenCalled()
     })
 
+    it('sends a session again with the next event when its own send failed', async () => {
+        await startTest('test-1')
+        testSessionEvent.mockRejectedValueOnce(new Error('binary restarting'))
+        await reload('session-b')
+        await reload('session-c')
+
+        expect(sentSessions().slice(-1)).toEqual([{ testUuid: 'test-1', sessions: ['session-b', 'session-c'] }])
+    })
+
     it('does not throw into the reloading test when the session event fails', async () => {
         await startTest('test-1')
         testSessionEvent.mockRejectedValueOnce(new Error('grpc down'))

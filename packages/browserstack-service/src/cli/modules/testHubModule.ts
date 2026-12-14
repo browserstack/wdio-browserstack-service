@@ -422,8 +422,9 @@ export default class TestHubModule extends BaseModule {
             }
 
             this.logger.debug(`sendTestSessionEvent payload: ${JSON.stringify(payload)}`)
-            this.markSessionsSent(payload)
+            this.sentTestUuids.add(payload.testUuid)
             await GrpcClient.getInstance().testSessionEvent(payload)
+            this.markSessionsSent(payload)
             this.logger.debug(`sendTestSessionEvent complete for testState: ${testState} hookState: ${hookState}`)
         } catch (error) {
             this.logger.error(`sendTestSessionEvent: Error sending grpc call: event=${JSON.stringify(args)}, error=${error}`)
@@ -442,7 +443,6 @@ export default class TestHubModule extends BaseModule {
     }
 
     private markSessionsSent(payload: Omit<TestSessionEventRequest, 'binSessionId'>) {
-        this.sentTestUuids.add(payload.testUuid)
         for (const { frameworkSessionId } of payload.automationSessions) {
             if (frameworkSessionId) {
                 this.sentSessionIds.add(frameworkSessionId)
