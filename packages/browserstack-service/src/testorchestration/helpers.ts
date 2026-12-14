@@ -256,6 +256,11 @@ function getBaseBranch(): string | null {
             const branchesOutput = safeGitCommand(['branch'])
             const branches = branchesOutput.split('\n').filter(Boolean)
             for (const branch of branches) {
+                // A detached HEAD is listed as '* (HEAD detached at <sha>)': there is no local base
+                if (/^\*\s+\(/.test(branch)) {
+                    return null
+                }
+
                 // Remove the '* ' from current branch if present
                 const localBranch = branch.replace(/^\*\s+/, '').trim()
                 if (isValidGitRef(localBranch)) {

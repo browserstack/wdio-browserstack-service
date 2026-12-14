@@ -143,6 +143,29 @@ describe('testorchestration helpers', () => {
             expect(gitArguments().some(argument => argument.includes('id)'))).toBe(false)
         })
 
+        it('should fall back to recent commits when HEAD is detached and origin/HEAD is not set', () => {
+            stubGit({
+                'rev-parse --abbrev-ref HEAD': 'HEAD',
+                'rev-parse HEAD': HEAD_SHA,
+                'branch': `* (HEAD detached at ${HEAD_SHA.slice(0, 7)})\n  feature/login\n  main`,
+                'branch -r': '  origin/feature/login',
+                'diff --name-only feature/login..HEAD': '',
+                'log feature/login..HEAD --pretty=%H': '',
+                'diff --name-only origin/feature/login..HEAD': '',
+                'log origin/feature/login..HEAD --pretty=%H': '',
+                'log -10 --pretty=%H': HEAD_SHA,
+                [`log -1 --pretty=%P ${HEAD_SHA}`]: PARENT_SHA,
+                [`diff --name-only ${PARENT_SHA} ${HEAD_SHA}`]: 'src/login.ts',
+                ...headCommitReplies
+            })
+
+            const [result] = getGitMetadataForAISelection([process.cwd()])
+
+            expect(result.filesChanged).toEqual(['src/login.ts'])
+            expect(result.authors).toEqual(['Ada'])
+            expect(gitArguments().some(argument => argument.includes('..'))).toBe(false)
+        })
+
         it('should ignore unsafe base branches and fall back to recent commits', () => {
             stubGit({
                 'rev-parse --abbrev-ref HEAD': 'feature/login',
