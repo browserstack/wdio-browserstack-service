@@ -30,6 +30,8 @@ describe('a failed "before each" hook reports the test it blocked (SDK-8256)', (
         const reporter = new TestReporter({})
         reporter['_config'] = { framework } as any
         reporter['_suites'] = [{ title: 'suite' }] as any
+        // wdio 9 HookStats carries no `file`: the spec path can only come from the runner
+        reporter['_runnerSpec'] = 'file:///tmp/a.spec.js'
         vi.spyOn(reporter, 'needToSendData').mockReturnValue(false)
         return reporter
     }
@@ -53,6 +55,18 @@ describe('a failed "before each" hook reports the test it blocked (SDK-8256)', (
         expect(calls).toContain(`${TestFrameworkState.TEST}/${HookState.PRE}`)
         expect(calls.at(-1)).toBe(`${TestFrameworkState.TEST}/${HookState.POST}`)
         expect(trackEvent.mock.calls[0][2].test.title).toBe('blocked one')
+        // the binary drops an event whose test has no file
+        expect(trackEvent.mock.calls[0][2].test.file).toBe('/tmp/a.spec.js')
+
+        // the hook's error is the test's result, on both calls that carry one
+        const failed = { passed: false, status: 'failed', exception: 'root beforeEach failed' }
+        const logReport = trackEvent.mock.calls.find(([state, hookState]) =>
+            state === TestFrameworkState.LOG_REPORT && hookState === HookState.POST)!
+        const finish = trackEvent.mock.calls.at(-1)!
+        expect(logReport[2].result).toMatchObject(failed)
+        expect(finish[2].result).toMatchObject(failed)
+        expect(finish[2].result.error.message).toBe('root beforeEach failed')
+        expect(finish[2].test.file).toBe('/tmp/a.spec.js')
     })
 
     it('reports nothing when the hook carries no currentTest', async () => {
