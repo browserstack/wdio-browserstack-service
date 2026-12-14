@@ -26,6 +26,7 @@ import AccessibilityHandler from './accessibility-handler.js'
 import CustomTagsHandler from './custom-tags-handler.js'
 import { classifyMochaHookTitle, setCurrentMochaHookWindow } from './customTags.js'
 import type TestHubModule from './cli/modules/testHubModule.js'
+import type AutomateModule from './cli/modules/automateModule.js'
 import UploadAttachmentModule from './cli/modules/uploadAttachmentModule.js'
 import { BStackLogger } from './bstackLogger.js'
 import PercyHandler from './Percy/Percy-Handler.js'
@@ -1116,6 +1117,8 @@ export default class BrowserstackService implements Services.ServiceInstance {
             accessibilityModule?.onSessionReload(oldSessionId, newSessionId)
             const testHubModule = BrowserstackCLI.getInstance().modules?.TestHubModule as TestHubModule | undefined
             await testHubModule?.onSessionReload(oldSessionId, newSessionId)
+            const automateModule = BrowserstackCLI.getInstance().modules?.AutomateModule as AutomateModule | undefined
+            await automateModule?.onSessionReload(oldSessionId, newSessionId)
         }
 
         // The classic handler holds state exactly when its `before()` ran, which is the inverse of
