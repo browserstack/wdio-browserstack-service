@@ -48,6 +48,7 @@ import { CLIUtils } from './cli/cliUtils.js'
 import WdioCucumberTestFramework from './cli/frameworks/wdioCucumberTestFramework.js'
 import WdioMochaTestFramework from './cli/frameworks/wdioMochaTestFramework.js'
 import type TestHubModule from './cli/modules/testHubModule.js'
+import type AutomateModule from './cli/modules/automateModule.js'
 
 const JASMINE_TOP_LEVEL_SUITE = 'Jasmine__TopLevel__Suite'
 
@@ -955,6 +956,8 @@ export default class BrowserstackService implements Services.ServiceInstance {
             }
             const testHubModule = BrowserstackCLI.getInstance().modules?.TestHubModule as TestHubModule | undefined
             await testHubModule?.onSessionReload(oldSessionId, newSessionId)
+            const automateModule = BrowserstackCLI.getInstance().modules?.AutomateModule as AutomateModule | undefined
+            automateModule?.onSessionReload(oldSessionId, newSessionId)
         }
 
         if (setSessionStatus) {
