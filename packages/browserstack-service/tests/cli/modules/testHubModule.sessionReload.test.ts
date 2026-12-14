@@ -59,8 +59,7 @@ describe('TestHubModule session reload linking', () => {
 
     const startTest = async (uuid: string) => {
         trackedTest = makeTestInstance(uuid)
-        testHubModule.onBeforeTest({ instance: trackedTest })
-        await Promise.resolve()
+        await testHubModule.onBeforeTest({ instance: trackedTest })
     }
 
     const reload = async (newSessionId: string) => {
@@ -157,6 +156,15 @@ describe('TestHubModule session reload linking', () => {
             { testUuid: 'test-1', sessions: ['session-a', 'session-b'] },
             { testUuid: 'test-1', sessions: ['session-c'] }
         ])
+    })
+
+    it('sends a session again with the next event when its own send failed', async () => {
+        await startTest('test-1')
+        testSessionEvent.mockRejectedValueOnce(new Error('binary restarting'))
+        await reload('session-b')
+        await reload('session-c')
+
+        expect(sentSessions().slice(-1)).toEqual([{ testUuid: 'test-1', sessions: ['session-b', 'session-c'] }])
     })
 
     it('does not throw into the reloading test when the session event fails', async () => {
