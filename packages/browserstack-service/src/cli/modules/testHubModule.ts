@@ -57,6 +57,16 @@ export default class TestHubModule extends BaseModule {
     private pendingTestFinishes: Map<string, { args: Record<string, unknown>, uuid: string }> = new Map()
 
     /**
+     * Session reload linking: a test owns every session it ran on, and TRA stores each
+     * CBTSessionCreated sent for it. `unsentSessionIds` holds sessions that were reloaded away
+     * before any session event carried them (e.g. the worker's first session, replaced in a
+     * `before` hook); they go out with the next session event.
+     */
+    private sentTestUuids: Set<string> = new Set()
+    private sentSessionIds: Set<string> = new Set()
+    private unsentSessionIds: string[] = []
+
+    /**
      * Create a new TestHubModule
      */
     constructor(testhubConfig: unknown) {
@@ -89,7 +99,35 @@ export default class TestHubModule extends BaseModule {
         const autoInstance = AutomationFramework.getTrackedInstance() as AutomationFrameworkInstance
         const instances = [autoInstance]
         args.autoInstance = instances
-        this.sendTestSessionEvent(args)
+        this.sendTestSessionEvent(args, this.withUnsentSessions(autoInstance))
+    }
+
+    /**
+     * Called from service.onReload once KEY_FRAMEWORK_SESSION_ID points at the new session.
+     * Once the tracked test's own session event has gone out, sends the new session for that
+     * test, together with any session that was reloaded away before an event carried it. Before
+     * that (a reload in a before-hook), the coming TEST/PRE carries them.
+     */
+    async onSessionReload(oldSessionId: string, newSessionId: string) {
+        if (isLoadTestingSession()) {
+            return
+        }
+        if (oldSessionId && !this.sentSessionIds.has(oldSessionId) && !this.unsentSessionIds.includes(oldSessionId)) {
+            this.unsentSessionIds.push(oldSessionId)
+        }
+
+        const instance = TestFramework.getTrackedInstance() as TestFrameworkInstance | undefined
+        const autoInstance = AutomationFramework.getTrackedInstance() as AutomationFrameworkInstance | undefined
+        const testUuid = instance ? TestFramework.getState(instance, TestFrameworkConstants.KEY_TEST_UUID) as string | undefined : undefined
+        if (!instance || !autoInstance || !testUuid || !newSessionId || !this.sentTestUuids.has(testUuid)) {
+            return
+        }
+
+        try {
+            await this.sendTestSessionEvent({ instance, autoInstance: [autoInstance] }, [...this.unsentSessionIds, newSessionId])
+        } catch (error) {
+            this.logger.debug(`onSessionReload: failed to send reloaded session for test ${testUuid}: ${util.format(error)}`)
+        }
     }
 
     onAllTestEvents(args: Record<string, unknown>, dispatchedTestState?: State, dispatchedHookState?: State) {
@@ -288,7 +326,7 @@ export default class TestHubModule extends BaseModule {
      * Send test session event to the service
      * @param args containing test session data
      */
-    async sendTestSessionEvent(args: Record<string, unknown>): Promise<void> {
+    async sendTestSessionEvent(args: Record<string, unknown>, sessionIds?: string[]): Promise<void> {
         this.logger.debug('sendTestSessionEvent: Called')
         try {
             const instance = args.instance as TestFrameworkInstance
@@ -378,16 +416,39 @@ export default class TestHubModule extends BaseModule {
                 this.logger.debug(`sendTestSessionEvent: automationSession: ${JSON.stringify(automationSession)}`)
 
                 payload.platformIndex = process.env.WDIO_WORKER_ID ? parseInt(process.env.WDIO_WORKER_ID.split('-')[0]) : 0
-                payload.automationSessions.push(automationSession)
+                for (const frameworkSessionId of sessionIds?.length ? sessionIds : [automationSession.frameworkSessionId]) {
+                    payload.automationSessions.push({ ...automationSession, frameworkSessionId })
+                }
             }
 
             this.logger.debug(`sendTestSessionEvent payload: ${JSON.stringify(payload)}`)
+            this.markSessionsSent(payload)
             await GrpcClient.getInstance().testSessionEvent(payload)
             this.logger.debug(`sendTestSessionEvent complete for testState: ${testState} hookState: ${hookState}`)
         } catch (error) {
             this.logger.error(`sendTestSessionEvent: Error sending grpc call: event=${JSON.stringify(args)}, error=${error}`)
             throw new Error(`Failed to send test session event: ${error}`)
         }
+    }
+
+    private withUnsentSessions(autoInstance?: AutomationFrameworkInstance): string[] | undefined {
+        if (!this.unsentSessionIds.length) {
+            return undefined
+        }
+        const currentSessionId = autoInstance
+            ? AutomationFramework.getState(autoInstance, AutomationFrameworkConstants.KEY_FRAMEWORK_SESSION_ID)?.toString()
+            : undefined
+        return currentSessionId ? [...this.unsentSessionIds, currentSessionId] : [...this.unsentSessionIds]
+    }
+
+    private markSessionsSent(payload: Omit<TestSessionEventRequest, 'binSessionId'>) {
+        this.sentTestUuids.add(payload.testUuid)
+        for (const { frameworkSessionId } of payload.automationSessions) {
+            if (frameworkSessionId) {
+                this.sentSessionIds.add(frameworkSessionId)
+            }
+        }
+        this.unsentSessionIds = this.unsentSessionIds.filter(id => !this.sentSessionIds.has(id))
     }
 
     async sendLogCreatedEvent(args: Record<string, unknown>) {
