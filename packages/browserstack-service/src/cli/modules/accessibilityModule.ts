@@ -10,7 +10,7 @@ import { TestFrameworkState } from '../states/testFrameworkState.js'
 import { AutomationFrameworkState } from '../states/automationFrameworkState.js'
 import { HookState } from '../states/hookState.js'
 import accessibilityScripts from '../../scripts/accessibility-scripts.js'
-import { _getParamsForAppAccessibility, formatString, getAppA11yResults, getAppA11yResultsSummary, shouldScanTestForAccessibility, validateCapsWithA11y, validateCapsWithAppA11y, validateCapsWithNonBstackA11y, setBrowserstackAnnotation } from '../../util.js'
+import { _getParamsForAppAccessibility, formatString, getAppA11yResults, getCentralUser, getAppA11yResultsSummary, shouldScanTestForAccessibility, validateCapsWithA11y, validateCapsWithAppA11y, validateCapsWithNonBstackA11y, setBrowserstackAnnotation } from '../../util.js'
 import { AutomationFrameworkConstants } from '../frameworks/constants/automationFrameworkConstants.js'
 import util from 'node:util'
 import type { Accessibility } from '../../grpc/index.js'
@@ -164,6 +164,7 @@ export default class AccessibilityModule extends BaseModule {
     }
 
     private async commandWrapper(command: any, originFunction: Function, ...args: any[]) {
+        let originRan = false
         try {
             const autoInstance: AutomationFrameworkInstance = AutomationFramework.getTrackedInstance()
             const sessionId = AutomationFramework.getState(autoInstance, AutomationFrameworkConstants.KEY_FRAMEWORK_SESSION_ID)
@@ -186,12 +187,17 @@ export default class AccessibilityModule extends BaseModule {
             }
 
             // Execute the original command
+            originRan = true
             const result = await originFunction(...args)
 
             return result
 
         } catch (error) {
             this.logger.error(`Error in commandWrapper for ${command.name}: ${error}`)
+            // App LCNC: a failed command is not sent twice; its steps are not idempotent.
+            if (originRan && getCentralUser().app_lcnc) {
+                throw error
+            }
             // Still execute the original command even if accessibility scan fails
             return await originFunction(...args)
         }
