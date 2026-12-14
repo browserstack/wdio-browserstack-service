@@ -244,7 +244,7 @@ describe('onPrepare', () => {
 
         it('does not bootstrap the CLI, nor map parallelsPerPlatform, for a framework outside the CLI flow', async () => {
             const bootstrapSpy = bootstrapWith({ parallelsPerPlatform: 6 }, ['parallelsPerPlatform'])
-            const config = { ...mochaConfig(), framework: 'jasmine' }
+            const config = { ...mochaConfig(), framework: 'nightwatch' }
             const capabilities = twoCaps()
             const service = new BrowserstackLauncher({ testObservability: false } as any, capabilities, config)
             await service.onPrepare(config, capabilities)

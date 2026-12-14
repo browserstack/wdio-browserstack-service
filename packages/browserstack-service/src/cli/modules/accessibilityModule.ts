@@ -300,7 +300,7 @@ export default class AccessibilityModule extends BaseModule {
             // on suite and test titles, and in this window neither exists yet. onBeforeTest
             // re-computes the per-test gate, tags included, so this only affects the window.
             const preTestSessionId = this.currentSessionId()
-            if (this.autoScanning && preTestSessionId !== undefined && preTestSessionId !== null) {
+            if (this.autoScanning && this.supportsPreTestWindow() && preTestSessionId !== undefined && preTestSessionId !== null) {
                 this.accessibilityMap.set(preTestSessionId, true)
                 this.logger.debug('Accessibility scan gate opened ahead of the first test')
             }
@@ -380,9 +380,14 @@ export default class AccessibilityModule extends BaseModule {
         }
     }
 
+    /** jasmine specs carry their name in `description` (`title` is unset), as on the classic handler */
+    private static testTitle(args: Record<string, unknown>): string | undefined {
+        const test = (args.test && typeof args.test === 'object' ? args.test as { title?: string, description?: string } : {}) || {}
+        return test.title ?? test.description
+    }
+
     private isTestInScope(args: Record<string, unknown>): boolean {
         const suiteTitle = (typeof args.suiteTitle === 'string' ? args.suiteTitle : '') || ''
-        const test = (args.test && typeof args.test === 'object' ? args.test as { title?: string } : {}) || {}
         // Cucumber filters scans by gherkin tag, which needs the world object and the 6-arg
         // form of shouldScanTestForAccessibility; the 3-arg form matches include/exclude tags
         // against the test title instead and so silently scans every scenario. `args.world` is
@@ -390,15 +395,15 @@ export default class AccessibilityModule extends BaseModule {
         // behaviour — both extra args arrive undefined/false and the tag branch is not taken.
         const world = args.world as { [key: string]: unknown } | undefined
         return Boolean(this.accessibility &&
-            shouldScanTestForAccessibility(suiteTitle, test.title || '', this.config.accessibilityOptions as Record<string, string> | undefined, world, Boolean(world)))
+            shouldScanTestForAccessibility(suiteTitle, AccessibilityModule.testTitle(args) || '', this.config.accessibilityOptions as Record<string, string> | undefined, world, Boolean(world)))
     }
 
     async onBeforeTest(args: Record<string, unknown>) {
         try {
             this.logger.debug('Accessibility before test hook. Starting accessibility scan for this test case.')
-            const test = (args.test && typeof args.test === 'object' ? args.test as { title?: string } : {}) || {}
+            const testTitle = AccessibilityModule.testTitle(args)
 
-            this.currentTestName = test.title || null
+            this.currentTestName = testTitle || null
             this.testContextSeen = true
             const autoInstance: AutomationFrameworkInstance = AutomationFramework.getTrackedInstance()
             const testInstance: TestFrameworkInstance = TestFramework.getTrackedInstance()
@@ -586,6 +591,12 @@ export default class AccessibilityModule extends BaseModule {
             }
         }
         return false
+    }
+
+    // Legacy jasmine opened no scan window before its first spec (classic PRE_TEST_SCAN_FRAMEWORKS)
+    private supportsPreTestWindow(): boolean {
+        const frameworks = BrowserstackCLI.getInstance().getTestFramework()?.getTestFrameworks() ?? []
+        return !frameworks.some((name) => String(name).toLowerCase().includes('jasmine'))
     }
 
     // See the classic handler: one definition, used at every scan site.

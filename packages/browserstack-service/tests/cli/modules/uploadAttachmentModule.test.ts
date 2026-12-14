@@ -31,6 +31,8 @@ import UploadAttachmentModule from '../../../src/cli/modules/uploadAttachmentMod
 import TestFramework from '../../../src/cli/frameworks/testFramework.js'
 import AutomationFramework from '../../../src/cli/frameworks/automationFramework.js'
 import WdioMochaTestFramework from '../../../src/cli/frameworks/wdioMochaTestFramework.js'
+import WdioJasmineTestFramework from '../../../src/cli/frameworks/wdioJasmineTestFramework.js'
+import { BrowserstackCLI } from '../../../src/cli/index.js'
 import { TestFrameworkConstants } from '../../../src/cli/frameworks/constants/testFrameworkConstants.js'
 import { UPLOAD_ATTACHMENT_ACK_TIMEOUT_MS } from '../../../src/constants.js'
 import { BStackLogger } from '../../../src/cli/cliLogger.js'
@@ -140,6 +142,46 @@ describe('UploadAttachmentModule', () => {
         const [log] = logCreatedEvent.mock.calls[0][0].logs
         expect(log.level).toBe('HookLevel')
         expect(log.uuid).toBe(HOOK_UUID)
+    })
+
+    describe('on jasmine', () => {
+        const hookInstance = makeInstance('NONE')
+        const useJasmine = (running: unknown) => {
+            const framework = Object.create(WdioJasmineTestFramework.prototype)
+            framework.runningHook = () => running
+            vi.spyOn(BrowserstackCLI, 'getInstance').mockReturnValue({ getTestFramework: () => framework } as never)
+        }
+
+        it('attributes the attachment to the running beforeAll, before any spec is tracked', async () => {
+            useJasmine({ instance: hookInstance, uuid: HOOK_UUID, state: 'BEFORE_ALL' })
+            vi.mocked(TestFramework.getTrackedInstance).mockReturnValue(undefined as never)
+
+            await register()
+            await (browser.uploadAttachment as (p: string) => Promise<void>)(attachmentPath)
+
+            const [log] = logCreatedEvent.mock.calls[0][0].logs
+            expect(log).toMatchObject({ level: 'HookLevel', uuid: HOOK_UUID, testFrameworkState: 'BEFORE_ALL', filePath: snapshotOf('HookLevel') })
+        })
+
+        it('keeps a build attachment from a running hook BuildLevel', async () => {
+            useJasmine({ instance: hookInstance, uuid: HOOK_UUID, state: 'AFTER_ALL' })
+
+            await register()
+            await (browser.uploadAttachment as (p: string, o: unknown) => Promise<void>)(attachmentPath, { buildAttachment: true })
+
+            const [log] = logCreatedEvent.mock.calls[0][0].logs
+            expect(log).toMatchObject({ level: 'BuildLevel', uuid: HOOK_UUID })
+        })
+
+        it('attributes the attachment to the tracked spec when no hook is running', async () => {
+            useJasmine(null)
+
+            await register()
+            await (browser.uploadAttachment as (p: string) => Promise<void>)(attachmentPath)
+
+            const [log] = logCreatedEvent.mock.calls[0][0].logs
+            expect(log).toMatchObject({ level: 'TestLevel', uuid: TEST_UUID })
+        })
     })
 
     it('marks the entry BuildLevel when buildAttachment is set', async () => {
