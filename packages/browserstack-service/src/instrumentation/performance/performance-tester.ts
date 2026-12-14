@@ -13,6 +13,7 @@ import { PERF_MEASUREMENT_ENV } from '../../constants.js'
 import APIUtils from '../../cli/apiUtils.js'
 import { CLIUtils } from '../../cli/cliUtils.js'
 import { EVENTS } from './constants.js'
+import { formatCreatedDay } from '../createdDay.js'
 import fetchWrap from '../../fetchWrapper.js'
 import type { CsvWriter } from 'csv-writer/src/lib/csv-writer.js'
 import type { ObjectMap } from 'csv-writer/src/lib/lang/object.js'
@@ -405,25 +406,7 @@ export default class PerformanceTester {
                 })
             }
             measures = ensureEpochTimes(measures)
-            const date = new Date()
-            // yyyy-MM-dd'T'HH:mm:ss.SSSSSS Z
-            const options: Intl.DateTimeFormatOptions = {
-                timeZone: 'UTC',
-                year: 'numeric',
-                month: '2-digit',
-                day: '2-digit',
-                hour: '2-digit',
-                minute: '2-digit',
-                second: '2-digit',
-                fractionalSecondDigits: 3, // To include microseconds
-                hour12: false
-            }
-            // Format the date and replace the default separator for time zone
-            const formattedDate = new Intl.DateTimeFormat('en-GB', options)
-                .formatToParts(date)
-                .map(({ type, value }) => type === 'timeZoneName' ? 'Z' : value)
-                .join('')
-                .replace(',', 'T')
+            const formattedDate = formatCreatedDay()
 
             this.end(EVENTS.SDK_KEY_METRICS_PREPARATION, true)
             const payload = {

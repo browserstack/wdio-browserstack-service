@@ -354,3 +354,78 @@ describe('TestHubModule — finish held until the TEST/POST observers end (cucum
         expect(testHubModule.flushPendingTestFinishEvent()).toBeUndefined()
     })
 })
+
+describe('TestHubModule — finish uses the dispatched state, not the shared instance state', () => {
+    let testHubModule: TestHubModule
+    let mockGrpcClient: { testFrameworkEvent: ReturnType<typeof vi.fn>, logCreatedEvent: ReturnType<typeof vi.fn> }
+
+    // A mocha test whose instance was moved to LOG/POST by console output from the user's
+    // afterTest while an earlier TEST/POST observer (the Automate session rename after a
+    // mid-test reload) was still awaiting.
+    function makeInstanceOverwrittenByLog(uuid: string) {
+        return {
+            ...makeMochaTestInstance(uuid),
+            getCurrentTestState: () => TestFrameworkState.LOG,
+            getCurrentHookState: () => HookState.POST
+        }
+    }
+
+    function registeredObserver(state: unknown, hook: unknown) {
+        const call = vi.mocked(TestFramework.registerObserver).mock.calls.find(([s, h]) => s === state && h === hook)
+        return call?.[2] as (args: Record<string, unknown>) => void
+    }
+
+    beforeEach(() => {
+        vi.clearAllMocks()
+        process.env.WDIO_WORKER_ID = '0-1'
+        mockGrpcClient = {
+            testFrameworkEvent: vi.fn().mockResolvedValue({ success: true }),
+            logCreatedEvent: vi.fn().mockResolvedValue({ success: true })
+        }
+        vi.mocked(GrpcClient.getInstance).mockReturnValue(mockGrpcClient as never)
+        vi.mocked(TestFramework.hasState).mockReturnValue(true)
+        vi.mocked(TestFramework.getState).mockImplementation((instance: any, key: unknown) => {
+            if (key === TestFrameworkConstants.KEY_TEST_FRAMEWORK_NAME) {
+                return 'WebdriverIO-mocha'
+            }
+            if (key === TestFrameworkConstants.KEY_TEST_DEFERRED) {
+                return false
+            }
+            if (key === TestFrameworkConstants.KEY_TEST_UUID) {
+                return instance?.__uuid
+            }
+            return ''
+        })
+        testHubModule = new TestHubModule({ enabled: true, hubUrl: 'https://hub.browserstack.com' })
+        Object.defineProperty(testHubModule, 'config', {
+            value: { hubUrl: 'https://hub.browserstack.com' },
+            writable: true
+        })
+    })
+
+    afterEach(() => {
+        vi.resetAllMocks()
+        delete process.env.WDIO_WORKER_ID
+    })
+
+    it('queues and sends the finish when a LOG event overwrote the instance state first', async () => {
+        const observer = registeredObserver(TestFrameworkState.TEST, HookState.POST)
+        expect(observer).toBeTypeOf('function')
+
+        observer({ instance: makeInstanceOverwrittenByLog('reload'), test: { title: 'reload' } as Frameworks.Test })
+        await testHubModule.flushPendingTestFinishEvent()
+
+        expect(mockGrpcClient.testFrameworkEvent).toHaveBeenCalledTimes(1)
+        expect(mockGrpcClient.testFrameworkEvent).toHaveBeenCalledWith(
+            expect.objectContaining({ testFrameworkState: 'TEST', testHookState: 'POST', uuid: 'reload' })
+        )
+    })
+
+    it('still handles a LOG/POST dispatch as a log', () => {
+        const observer = registeredObserver(TestFrameworkState.LOG, HookState.POST)
+        observer({ instance: makeInstanceOverwrittenByLog('log'), test: { title: 'log' } as Frameworks.Test })
+
+        expect(testHubModule.flushPendingTestFinishEvent()).toBeUndefined()
+        expect(mockGrpcClient.testFrameworkEvent).not.toHaveBeenCalled()
+    })
+})
