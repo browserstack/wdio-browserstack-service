@@ -55,9 +55,9 @@ const queuedSkips: QueuedSkip[] = []
 /**
  * SDK-8256: tests mocha failed without wdio ever calling `beforeTest` for them, e.g. when a
  * `mochaOpts.rootHooks.beforeEach` throws or times out. wdio does not wrap those hooks, so no
- * `afterHook` cascade reports the test either, and the finish sent from the reporter's `fail`
- * has no started test to attach to. They are held here and reported from drainSkipReports(),
- * unless something else started or reported the test by then.
+ * `afterHook` cascade reports the test either. The reporter's `onHookEnd` queues the blocked
+ * test here; it is reported from drainSkipReports(), unless something else started or reported
+ * the test by then.
  */
 interface UnstartedFailure extends QueuedSkip {
     identifier: string

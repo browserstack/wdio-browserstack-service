@@ -76,7 +76,7 @@ describe('unstarted failed tests are reported from the drain (SDK-8256)', () => 
         const test = testFor('reported by cascade')
 
         queueUnstartedFailure(framework, 'suite - reported by cascade', test, failure, 'suite')
-        await reportSkippedTest(framework, 'suite - reported by cascade', test, 'suite', { immediate: true, failure })
+        await reportSkippedTest(framework, 'suite - reported by cascade', test, 'suite', { immediate: true })
         expect(trackEvent).toHaveBeenCalledTimes(4)
 
         await drainSkipReports()

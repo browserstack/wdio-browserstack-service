@@ -6,7 +6,7 @@ import * as bstackLogger from '../src/bstackLogger.js'
 import { BrowserstackCLI } from '../src/cli/index.js'
 import { TestFrameworkState } from '../src/cli/states/testFrameworkState.js'
 import { HookState } from '../src/cli/states/hookState.js'
-import { drainSkipReports } from '../src/cli/skipReporter.js'
+import { drainSkipReports, reportSkippedTest } from '../src/cli/skipReporter.js'
 
 vi.mock('@wdio/reporter', () => import(path.join(process.cwd(), '__mocks__', '@wdio/reporter')))
 vi.mock('@wdio/logger', () => import(path.join(process.cwd(), '__mocks__', '@wdio/logger')))
@@ -55,19 +55,54 @@ describe('a failed "before each" hook reports the test it blocked (SDK-8256)', (
         expect(trackEvent.mock.calls[0][2].test.title).toBe('blocked one')
     })
 
-    it('takes the test title from the hook title when currentTest is missing', async () => {
+    it('reports nothing when the hook carries no currentTest', async () => {
         const reporter = reporterFor('mocha')
         await reporter.onHookEnd(hook('"before each" hook for "blocked two"'))
         await drainSkipReports()
 
-        expect(trackEvent.mock.calls[0][2].test.title).toBe('blocked two')
+        expect(trackEvent).not.toHaveBeenCalled()
+    })
+
+    // wdio 9 sets a hook's `parent` to the suite that DECLARES the hook. For a test in a nested
+    // describe that is the outer suite, while the failed-hook cascade (service.afterHook ->
+    // reportSuiteSkipped) reports the test under its own suite.
+    describe('a hook declared in an outer describe, blocking a nested test', () => {
+        function nestedReporter() {
+            const reporter = reporterFor('mocha')
+            reporter['_suites'] = [{ title: 'Outer' }, { title: 'Inner' }] as any
+            return reporter
+        }
+        const outerHook = () => hook('"before each" hook for Outer', { parent: 'Outer', currentTest: 'nested one' })
+
+        it('is not reported again after the cascade reported it under its own suite', async () => {
+            const reporter = nestedReporter()
+            const framework = BrowserstackCLI.getInstance().getTestFramework() as any
+            const nested = { title: 'nested one', parent: 'Inner', file: '/tmp/a.spec.js' } as any
+            await reportSkippedTest(framework, 'Inner - nested one', nested, 'Inner', { immediate: true })
+            expect(trackEvent).toHaveBeenCalledTimes(4)
+
+            await reporter.onHookEnd(outerHook())
+            await drainSkipReports()
+
+            expect(trackEvent).toHaveBeenCalledTimes(4)
+        })
+
+        it('is reported under its own suite when nothing else reported it', async () => {
+            const reporter = nestedReporter()
+            await reporter.onHookEnd(hook('"before each" hook for Outer', { parent: 'Outer', currentTest: 'nested two' }))
+            await drainSkipReports()
+
+            const test = trackEvent.mock.calls[0][2].test
+            expect(test).toMatchObject({ title: 'nested two', parent: 'Inner', fullTitle: 'Inner nested two' })
+            expect(trackEvent.mock.calls.at(-1)![2].suiteTitle).toBe('Inner')
+        })
     })
 
     it.each([
-        ['a passing hook', 'mocha', true, { title: '"before each" hook for "x1"', parent: 'suite' }],
-        ['another hook type', 'mocha', true, { title: '"after each" hook for "x2"', parent: 'suite', error: new Error('boom') }],
-        ['another framework', 'jasmine', true, { title: '"before each" hook for "x3"', parent: 'suite', error: new Error('boom') }],
-        ['the CLI not running', 'mocha', false, { title: '"before each" hook for "x4"', parent: 'suite', error: new Error('boom') }]
+        ['a passing hook', 'mocha', true, { title: '"before each" hook for "x1"', parent: 'suite', currentTest: 'x1' }],
+        ['another hook type', 'mocha', true, { title: '"after each" hook for "x2"', parent: 'suite', currentTest: 'x2', error: new Error('boom') }],
+        ['another framework', 'jasmine', true, { title: '"before each" hook for "x3"', parent: 'suite', currentTest: 'x3', error: new Error('boom') }],
+        ['the CLI not running', 'mocha', false, { title: '"before each" hook for "x4"', parent: 'suite', currentTest: 'x4', error: new Error('boom') }]
     ])('reports nothing for %s', async (_name, framework, cliRunning, hookStats) => {
         const reporter = reporterFor(framework, cliRunning)
         await reporter.onHookEnd(hookStats as any)

@@ -180,23 +180,6 @@ class _TestReporter extends WDIOReporter {
             exception: testStats.error?.message ?? '',
             status: 'failed'
         }
-        // SDK-8256: if wdio never ran beforeTest for this test (a mochaOpts.rootHooks.beforeEach
-        // failed first), nothing has started it and the finish below has nothing to attach to.
-        // Hold it; service.after() reports it with a start unless it was started or reported by then.
-        let parentChain: { title: string, parent: unknown } | null = null
-        for (const s of this._suites) {
-            parentChain = { title: s.title, parent: parentChain }
-        }
-        const unstarted = {
-            title: stats.title,
-            parent: stats.parent,
-            fullTitle: stats.fullTitle,
-            body: '',
-            file: resolveSpecFile(stats.file, this._runnerSpec),
-            ...(parentChain ? { ctx: { test: { parent: parentChain } } } : {})
-        } as unknown as Frameworks.Test
-        queueUnstartedFailure(framework, `${stats.parent} - ${stats.title}`, unstarted, result, this._suites.at(-1)?.title)
-
         // pin now, in mocha's `fail` event: the queued report can run after mocha starts the next test
         framework.pinFailedAttempt(test)
         // wdio does not await reporter callbacks: queue it on the skip-report chain, which after() drains
@@ -286,13 +269,17 @@ class _TestReporter extends WDIOReporter {
                 return
             }
             const framework = BrowserstackCLI.getInstance().getTestFramework()
-            const testTitle = hookStats.currentTest || hookStats.title.match(/ for "(.*)"$/)?.[1]
+            // mocha sets ctx.currentTest for every "before each" run, and wdio copies it here
+            const testTitle = hookStats.currentTest
             if (!framework || !testTitle) {
                 return
             }
             const stats = hookStats as HookStats & { file?: string }
             const suiteTitle = this._suites.at(-1)?.title
-            const parent = hookStats.parent || suiteTitle || ''
+            // the blocked test's own suite is the innermost one open. `hookStats.parent` is the
+            // suite that declares the hook: an outer describe for a nested test, '' for a root
+            // hook. The failed-hook cascade keys its skips by the test's own suite, so this must too.
+            const parent = suiteTitle || hookStats.parent || ''
             let parentChain: { title: string, parent: unknown } | null = null
             for (const s of this._suites) {
                 parentChain = { title: s.title, parent: parentChain }
