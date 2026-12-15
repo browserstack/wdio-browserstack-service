@@ -160,6 +160,29 @@ export const WDIO_NAMING_PREFIX = 'WebdriverIO-'
 
 export const PERF_METRICS_WAIT_TIME = 2000
 
+// Build start is retried only when no build can exist yet: the request never left the
+// machine, or the server answered before creating one (429, 503, 521, 522). Build starts are
+// not deduplicated, and a 500, 502, 504 or 524, a dropped connection or a timeout can follow
+// a created build, so those are not retried.
+// TLS certificate failures are not retried either: they are almost always a corporate proxy
+// that rejects every attempt the same way.
+export const BUILD_START_RETRY_STATUS_CODES = [429, 503, 521, 522]
+export const BUILD_START_NEVER_SENT_ERROR_CODES = [
+    'ENOTFOUND',
+    'EAI_AGAIN',
+    'ECONNREFUSED',
+    'ENETUNREACH',
+    'EHOSTUNREACH'
+]
+// One wait per retry, before it, so at most 2 retries (3 attempts); each wait is varied by up to
+// BUILD_START_RETRY_JITTER either way.
+export const BUILD_START_RETRY_DELAYS_MS = [2000, 4000]
+export const BUILD_START_RETRY_JITTER = 0.2
+// The run waits on build start, so all attempts together are capped. A retry is only made
+// if its wait plus BUILD_START_ATTEMPT_MARGIN_MS for the request still fits.
+export const BUILD_START_TOTAL_BUDGET_MS = 12000
+export const BUILD_START_ATTEMPT_MARGIN_MS = 1000
+
 /**
  * Module Hook Events - Performance event names for module lifecycle tracking
  * Used by module-hook-tracker.ts to instrument module initialization and cleanup
