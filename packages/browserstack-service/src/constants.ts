@@ -164,18 +164,15 @@ export const PERF_METRICS_WAIT_TIME = 2000
 // machine, or the server answered before creating one (429, 503, 521, 522). Build starts are
 // not deduplicated, and a 500, 502, 504 or 524, a dropped connection or a timeout can follow
 // a created build, so those are not retried.
+// TLS certificate failures are not retried either: they are almost always a corporate proxy
+// that rejects every attempt the same way.
 export const BUILD_START_RETRY_STATUS_CODES = [429, 503, 521, 522]
 export const BUILD_START_NEVER_SENT_ERROR_CODES = [
     'ENOTFOUND',
     'EAI_AGAIN',
     'ECONNREFUSED',
     'ENETUNREACH',
-    'EHOSTUNREACH',
-    'SELF_SIGNED_CERT_IN_CHAIN',
-    'DEPTH_ZERO_SELF_SIGNED_CERT',
-    'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
-    'UNABLE_TO_GET_ISSUER_CERT',
-    'UNABLE_TO_GET_ISSUER_CERT_LOCALLY'
+    'EHOSTUNREACH'
 ]
 // One wait per retry, before it, so at most 2 retries (3 attempts); each wait is varied by up to
 // BUILD_START_RETRY_JITTER either way.

@@ -1049,14 +1049,23 @@ describe('postBuildStartWithRetry', () => {
     })
 
     it.each([
-        'ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH',
-        'SELF_SIGNED_CERT_IN_CHAIN', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
-        'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY'
+        'ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH'
     ])('retries a request that was never sent (%s)', async (code) => {
         mockGot(requestError(code), ok())
         await run(utils.postBuildStartWithRetry(url, options))
         expect(callTimes).toHaveLength(2)
         expect(warnSpy).toHaveBeenCalledWith(`[Start_Build] Attempt 1 failed with ${code}, retrying in 2000ms`)
+    })
+
+    it.each([
+        'SELF_SIGNED_CERT_IN_CHAIN', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+        'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'CERT_HAS_EXPIRED'
+    ])('does not retry a certificate failure (%s)', async (code) => {
+        mockGot(requestError(code), ok())
+        const { error } = await run(utils.postBuildStartWithRetry(url, options))
+        expect(error.code).toBe(code)
+        expect(callTimes).toHaveLength(1)
+        expect(warnSpy).not.toHaveBeenCalled()
     })
 
     it('throws the last error once a never-sent request has used all attempts', async () => {
