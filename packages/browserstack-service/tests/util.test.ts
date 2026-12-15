@@ -1234,15 +1234,25 @@ describe('fetchBuildStartWithRetry', () => {
     })
 
     it.each([
-        'ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH',
-        'SELF_SIGNED_CERT_IN_CHAIN', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
-        'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY'
+        'ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH'
     ])('retries a request that was never sent (%s)', async (code) => {
         mockFetch(() => fetchFails({ code }), status(200))
         const { value } = await run(utils.fetchBuildStartWithRetry(url, init))
         expect(value?.status).toBe(200)
         expect(callTimes).toHaveLength(2)
         expect(warnSpy).toHaveBeenCalledWith(`[Start_Build] Attempt 1 failed with ${code}, retrying in 2000ms`)
+    })
+
+    it.each([
+        'SELF_SIGNED_CERT_IN_CHAIN', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+        'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'CERT_HAS_EXPIRED'
+    ])('does not retry a certificate failure (%s)', async (code) => {
+        mockFetch(() => fetchFails({ code }), status(200))
+        const { error } = await run(utils.fetchBuildStartWithRetry(url, init))
+        expect(error).toBeInstanceOf(TypeError)
+        expect(((error as Error).cause as { code?: string }).code).toBe(code)
+        expect(callTimes).toHaveLength(1)
+        expect(warnSpy).not.toHaveBeenCalled()
     })
 
     it('finds the code on an AggregateError from a dual-stack connect', async () => {

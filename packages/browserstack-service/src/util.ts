@@ -385,7 +385,7 @@ export const processLaunchBuildResponse = (response: LaunchResponse, options: Br
     processAccessibilityResponse(response, options)
 }
 
-// fetch rejects with a generic `TypeError: fetch failed`; the socket or TLS code is on its cause chain.
+// fetch rejects with a generic `TypeError: fetch failed`; the socket code is on its cause chain.
 const getNeverSentErrorCode = (error: unknown, depth = 5): string | undefined => {
     const err = error as { code?: unknown, cause?: unknown } | null | undefined
     if (!err || depth <= 0) {
