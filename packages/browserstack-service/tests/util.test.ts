@@ -949,8 +949,8 @@ describe('postBuildStartWithRetry', () => {
         mockGot(httpError(503), ok({ jwt: 'jwt' }))
         const { value } = await run(utils.postBuildStartWithRetry(url, options))
         expect(value).toEqual({ jwt: 'jwt' })
-        expect(callTimes).toEqual([start, start + 1000])
-        expect(warnSpy).toHaveBeenCalledWith('[Start_Build] Attempt 1 failed with HTTP 503, retrying in 1000ms')
+        expect(callTimes).toEqual([start, start + 2000])
+        expect(warnSpy).toHaveBeenCalledWith('[Start_Build] Attempt 1 failed with HTTP 503, retrying in 2000ms')
     })
 
     it.each([429, 503, 521, 522])('retries HTTP %i', async (code) => {
@@ -968,14 +968,14 @@ describe('postBuildStartWithRetry', () => {
     })
 
     it('waits for Retry-After seconds instead of the backoff on an HTML 503', async () => {
-        mockGot(httpError(503, { 'retry-after': '2', 'content-type': 'text/html' }, '<html>503</html>'), ok())
+        mockGot(httpError(503, { 'retry-after': '3', 'content-type': 'text/html' }, '<html>503</html>'), ok())
         const promise = utils.postBuildStartWithRetry(url, options)
-        await vi.advanceTimersByTimeAsync(1999)
+        await vi.advanceTimersByTimeAsync(2999)
         expect(callTimes).toHaveLength(1)
         await vi.advanceTimersByTimeAsync(1)
         expect(callTimes).toHaveLength(2)
         await promise
-        expect(warnSpy).toHaveBeenCalledWith('[Start_Build] Attempt 1 failed with HTTP 503, retrying in 2000ms')
+        expect(warnSpy).toHaveBeenCalledWith('[Start_Build] Attempt 1 failed with HTTP 503, retrying in 3000ms')
     })
 
     it('waits until a Retry-After HTTP date', async () => {
@@ -987,7 +987,7 @@ describe('postBuildStartWithRetry', () => {
     it.each(['1.5', '-1'])('uses the backoff when Retry-After is %s (neither seconds nor a date)', async (retryAfter) => {
         mockGot(httpError(503, { 'retry-after': retryAfter }), ok())
         await run(utils.postBuildStartWithRetry(url, options))
-        expect(callTimes[1] - callTimes[0]).toBe(1000)
+        expect(callTimes[1] - callTimes[0]).toBe(2000)
     })
 
     it('does not retry when Retry-After does not fit in the budget', async () => {
@@ -998,20 +998,19 @@ describe('postBuildStartWithRetry', () => {
         expect(warnSpy).not.toHaveBeenCalled()
     })
 
-    it('makes at most 4 attempts, waiting 1000, 3000 and 6000ms, and throws the last error', async () => {
+    it('makes at most 3 attempts, waiting 2000 and 4000ms, and throws the last error', async () => {
         let attempt = 0
         mockGot(() => httpError(503, {}, `{"attempt":${++attempt}}`)())
         const { error } = await run(utils.postBuildStartWithRetry(url, options))
-        expect(callTimes).toEqual([start, start + 1000, start + 4000, start + 10000])
-        expect(error.response.body).toBe('{"attempt":4}')
+        expect(callTimes).toEqual([start, start + 2000, start + 6000])
+        expect(error.response.body).toBe('{"attempt":3}')
         expect(warnSpy.mock.calls.map(([message]) => message)).toEqual([
-            '[Start_Build] Attempt 1 failed with HTTP 503, retrying in 1000ms',
-            '[Start_Build] Attempt 2 failed with HTTP 503, retrying in 3000ms',
-            '[Start_Build] Attempt 3 failed with HTTP 503, retrying in 6000ms'
+            '[Start_Build] Attempt 1 failed with HTTP 503, retrying in 2000ms',
+            '[Start_Build] Attempt 2 failed with HTTP 503, retrying in 4000ms'
         ])
     })
 
-    it.each([[0, 800], [1, 1200]])('varies the wait by up to 20%% (random %f gives %ims)', async (random, expectedWait) => {
+    it.each([[0, 1600], [1, 2400]])('varies the wait by up to 20%% (random %f gives %ims)', async (random, expectedWait) => {
         vi.mocked(Math.random).mockReturnValue(random)
         mockGot(httpError(503), ok())
         await run(utils.postBuildStartWithRetry(url, options))
@@ -1019,10 +1018,11 @@ describe('postBuildStartWithRetry', () => {
     })
 
     it('stops retrying once the next attempt would end past 12s from the first', async () => {
-        mockGot(() => new Promise((_resolve, reject) => setTimeout(() => httpError(503)().catch(reject), 1500)))
+        mockGot(() => new Promise((_resolve, reject) => setTimeout(() => httpError(503)().catch(reject), 3000)))
         const { error } = await run(utils.postBuildStartWithRetry(url, options))
-        // Attempts start at 0, 2.5s and 7s; a fourth after 8.5s + 6s would pass the budget.
-        expect(callTimes.map((time) => time - callTimes[0])).toEqual([0, 2500, 7000])
+        // Attempts start at 0 and 5s; a third would start at 8s + 4s = 12s and, with the 1s
+        // margin for the request, pass the budget.
+        expect(callTimes.map((time) => time - callTimes[0])).toEqual([0, 5000])
         expect(error.response.statusCode).toBe(503)
     })
 
@@ -1056,15 +1056,15 @@ describe('postBuildStartWithRetry', () => {
         mockGot(requestError(code), ok())
         await run(utils.postBuildStartWithRetry(url, options))
         expect(callTimes).toHaveLength(2)
-        expect(warnSpy).toHaveBeenCalledWith(`[Start_Build] Attempt 1 failed with ${code}, retrying in 1000ms`)
+        expect(warnSpy).toHaveBeenCalledWith(`[Start_Build] Attempt 1 failed with ${code}, retrying in 2000ms`)
     })
 
     it('throws the last error once a never-sent request has used all attempts', async () => {
         let attempt = 0
         mockGot(() => requestError('ENOTFOUND', `getaddrinfo ENOTFOUND attempt ${++attempt}`)())
         const { error } = await run(utils.postBuildStartWithRetry(url, options))
-        expect(callTimes).toHaveLength(4)
-        expect(error.message).toBe('getaddrinfo ENOTFOUND attempt 4')
+        expect(callTimes).toHaveLength(3)
+        expect(error.message).toBe('getaddrinfo ENOTFOUND attempt 3')
     })
 
     describe('through launchTestSession', () => {
@@ -1082,7 +1082,7 @@ describe('postBuildStartWithRetry', () => {
 
             mockGot(httpError(503, { 'retry-after': '0' }))
             const retried = await launch()
-            expect(callTimes).toHaveLength(4)
+            expect(callTimes).toHaveLength(3)
             expect(retried).toEqual(single)
             expect(retried.value).toBeNull()
         })

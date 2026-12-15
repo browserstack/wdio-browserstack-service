@@ -177,8 +177,9 @@ export const BUILD_START_NEVER_SENT_ERROR_CODES = [
     'UNABLE_TO_GET_ISSUER_CERT',
     'UNABLE_TO_GET_ISSUER_CERT_LOCALLY'
 ]
-// One wait per retry, before it; each is varied by up to BUILD_START_RETRY_JITTER either way.
-export const BUILD_START_RETRY_DELAYS_MS = [1000, 3000, 6000]
+// One wait per retry, before it, so at most 2 retries (3 attempts); each wait is varied by up to
+// BUILD_START_RETRY_JITTER either way.
+export const BUILD_START_RETRY_DELAYS_MS = [2000, 4000]
 export const BUILD_START_RETRY_JITTER = 0.2
 // The run waits on build start, so all attempts together are capped. A retry is only made
 // if its wait plus BUILD_START_ATTEMPT_MARGIN_MS for the request still fits.
