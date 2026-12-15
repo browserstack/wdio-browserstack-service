@@ -1130,8 +1130,8 @@ describe('fetchBuildStartWithRetry', () => {
         mockFetch(status(503), status(200, {}, '{"jwt":"jwt"}'))
         const { value } = await run(utils.fetchBuildStartWithRetry(url, init))
         expect(await value?.json()).toEqual({ jwt: 'jwt' })
-        expect(callTimes).toEqual([0, 1000].map((ms) => new Date('2020-01-01').getTime() + ms))
-        expect(warnSpy).toHaveBeenCalledWith('[Start_Build] Attempt 1 failed with HTTP 503, retrying in 1000ms')
+        expect(callTimes).toEqual([0, 2000].map((ms) => new Date('2020-01-01').getTime() + ms))
+        expect(warnSpy).toHaveBeenCalledWith('[Start_Build] Attempt 1 failed with HTTP 503, retrying in 2000ms')
     })
 
     it.each([429, 503, 521, 522])('retries HTTP %i', async (code) => {
@@ -1150,14 +1150,14 @@ describe('fetchBuildStartWithRetry', () => {
     })
 
     it('waits for Retry-After seconds instead of the backoff on an HTML 503', async () => {
-        mockFetch(status(503, { 'Retry-After': '2', 'Content-Type': 'text/html' }, '<html>503 Service Unavailable</html>'), status(200))
+        mockFetch(status(503, { 'Retry-After': '3', 'Content-Type': 'text/html' }, '<html>503 Service Unavailable</html>'), status(200))
         const promise = utils.fetchBuildStartWithRetry(url, init)
-        await vi.advanceTimersByTimeAsync(1999)
+        await vi.advanceTimersByTimeAsync(2999)
         expect(callTimes).toHaveLength(1)
         await vi.advanceTimersByTimeAsync(1)
         expect(callTimes).toHaveLength(2)
         expect((await promise).status).toBe(200)
-        expect(warnSpy).toHaveBeenCalledWith('[Start_Build] Attempt 1 failed with HTTP 503, retrying in 2000ms')
+        expect(warnSpy).toHaveBeenCalledWith('[Start_Build] Attempt 1 failed with HTTP 503, retrying in 3000ms')
     })
 
     it('waits until a Retry-After HTTP date', async () => {
@@ -1170,7 +1170,7 @@ describe('fetchBuildStartWithRetry', () => {
     it.each(['1.5', '-1'])('uses the backoff when Retry-After is %s (neither seconds nor a date)', async (retryAfter) => {
         mockFetch(status(503, { 'Retry-After': retryAfter }), status(200))
         await run(utils.fetchBuildStartWithRetry(url, init))
-        expect(callTimes[1] - callTimes[0]).toBe(1000)
+        expect(callTimes[1] - callTimes[0]).toBe(2000)
     })
 
     it('does not retry when Retry-After does not fit in the budget', async () => {
@@ -1181,21 +1181,20 @@ describe('fetchBuildStartWithRetry', () => {
         expect(warnSpy).not.toHaveBeenCalled()
     })
 
-    it('makes at most 4 attempts, waiting 1000, 3000 and 6000ms, and returns the last response', async () => {
-        mockFetch(status(503, {}, '{"attempt":1}'), status(503, {}, '{"attempt":2}'), status(503, {}, '{"attempt":3}'), status(503, {}, '{"attempt":4}'))
+    it('makes at most 3 attempts, waiting 2000 and 4000ms, and returns the last response', async () => {
+        mockFetch(status(503, {}, '{"attempt":1}'), status(503, {}, '{"attempt":2}'), status(503, {}, '{"attempt":3}'))
         const { value } = await run(utils.fetchBuildStartWithRetry(url, init))
         const start = new Date('2020-01-01').getTime()
-        expect(callTimes).toEqual([start, start + 1000, start + 4000, start + 10000])
+        expect(callTimes).toEqual([start, start + 2000, start + 6000])
         expect(value?.status).toBe(503)
-        expect(await value?.json()).toEqual({ attempt: 4 })
+        expect(await value?.json()).toEqual({ attempt: 3 })
         expect(warnSpy.mock.calls.map(([message]) => message)).toEqual([
-            '[Start_Build] Attempt 1 failed with HTTP 503, retrying in 1000ms',
-            '[Start_Build] Attempt 2 failed with HTTP 503, retrying in 3000ms',
-            '[Start_Build] Attempt 3 failed with HTTP 503, retrying in 6000ms'
+            '[Start_Build] Attempt 1 failed with HTTP 503, retrying in 2000ms',
+            '[Start_Build] Attempt 2 failed with HTTP 503, retrying in 4000ms'
         ])
     })
 
-    it.each([[0, 800], [1, 1200]])('varies the wait by up to 20%% (random %f gives %ims)', async (random, expectedWait) => {
+    it.each([[0, 1600], [1, 2400]])('varies the wait by up to 20%% (random %f gives %ims)', async (random, expectedWait) => {
         vi.mocked(Math.random).mockReturnValue(random)
         mockFetch(status(503), status(200))
         await run(utils.fetchBuildStartWithRetry(url, init))
@@ -1203,10 +1202,11 @@ describe('fetchBuildStartWithRetry', () => {
     })
 
     it('stops retrying once the next attempt would end past 12s from the first', async () => {
-        mockFetch(() => new Promise((resolve) => setTimeout(() => resolve(new Response('{}', { status: 503 })), 1500)))
+        mockFetch(() => new Promise((resolve) => setTimeout(() => resolve(new Response('{}', { status: 503 })), 3000)))
         const { value } = await run(utils.fetchBuildStartWithRetry(url, init))
-        // Attempts start at 0, 2.5s and 7s; a fourth after 8.5s + 6s would pass the budget.
-        expect(callTimes.map((time) => time - callTimes[0])).toEqual([0, 2500, 7000])
+        // Attempts start at 0 and 5s; a third would start at 8s + 4s = 12s and, with the 1s
+        // margin for the request, pass the budget.
+        expect(callTimes.map((time) => time - callTimes[0])).toEqual([0, 5000])
         expect(value?.status).toBe(503)
     })
 
@@ -1242,7 +1242,7 @@ describe('fetchBuildStartWithRetry', () => {
         const { value } = await run(utils.fetchBuildStartWithRetry(url, init))
         expect(value?.status).toBe(200)
         expect(callTimes).toHaveLength(2)
-        expect(warnSpy).toHaveBeenCalledWith(`[Start_Build] Attempt 1 failed with ${code}, retrying in 1000ms`)
+        expect(warnSpy).toHaveBeenCalledWith(`[Start_Build] Attempt 1 failed with ${code}, retrying in 2000ms`)
     })
 
     it('finds the code on an AggregateError from a dual-stack connect', async () => {
@@ -1259,9 +1259,9 @@ describe('fetchBuildStartWithRetry', () => {
         let attempt = 0
         mockFetch(() => fetchFails({ code: 'ENOTFOUND', message: `getaddrinfo ENOTFOUND attempt ${++attempt}` }))
         const { error } = await run(utils.fetchBuildStartWithRetry(url, init))
-        expect(callTimes).toHaveLength(4)
+        expect(callTimes).toHaveLength(3)
         expect(error).toBeInstanceOf(TypeError)
-        expect(((error as Error).cause as Error).message).toBe('getaddrinfo ENOTFOUND attempt 4')
+        expect(((error as Error).cause as Error).message).toBe('getaddrinfo ENOTFOUND attempt 3')
     })
 
     describe('through launchTestSession', () => {
@@ -1280,14 +1280,14 @@ describe('fetchBuildStartWithRetry', () => {
 
             mockFetch(status(503, {}, errorBody))
             const retried = await launch()
-            expect(callTimes).toHaveLength(4)
+            expect(callTimes).toHaveLength(3)
             expect(retried).toEqual(single)
         })
 
         it('returns null as before when every attempt gets an HTML error page', async () => {
             mockFetch(status(503, { 'Retry-After': '0', 'Content-Type': 'text/html' }, '<html>503</html>'))
             const { value } = await launch()
-            expect(callTimes).toHaveLength(4)
+            expect(callTimes).toHaveLength(3)
             expect(value).toBeNull()
         })
 
