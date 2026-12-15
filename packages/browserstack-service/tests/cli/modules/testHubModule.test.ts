@@ -153,7 +153,7 @@ describe('TestHubModule', () => {
             expect(sendTestSessionEventSpy).toHaveBeenCalledWith({
                 ...mockArgs,
                 autoInstance: [mockAutomationInstance]
-            })
+            }, undefined)
         })
     })
 
