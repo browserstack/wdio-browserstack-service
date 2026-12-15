@@ -64,7 +64,7 @@ describe('fetchBuildStartWithRetry against a real server', () => {
         expect(BStackLogger.warn).toHaveBeenCalledWith('[Start_Build] Attempt 1 failed with HTTP 503, retrying in 0ms')
     })
 
-    it('backs off about a second after a 503 without Retry-After', async () => {
+    it('backs off about two seconds after a 503 without Retry-After', async () => {
         const url = await listen([
             (_req, res) => res.writeHead(503).end('{}'),
             (_req, res) => res.writeHead(200).end('{}')
@@ -73,13 +73,13 @@ describe('fetchBuildStartWithRetry against a real server', () => {
         const response = await fetchBuildStartWithRetry(url, init)
         expect(response.status).toBe(200)
         expect(requests).toHaveLength(2)
-        expect(Date.now() - startedAt).toBeGreaterThanOrEqual(990)
+        expect(Date.now() - startedAt).toBeGreaterThanOrEqual(1990)
     })
 
     it('does not resend after the server drops the connection', async () => {
         const url = await listen([(req) => req.socket.destroy()])
         await expect(fetchBuildStartWithRetry(url, init)).rejects.toThrow('fetch failed')
-        await new Promise((resolve) => setTimeout(resolve, 1500))
+        await new Promise((resolve) => setTimeout(resolve, 2500))
         expect(requests).toHaveLength(1)
         expect(BStackLogger.warn).not.toHaveBeenCalled()
     })
@@ -105,6 +105,6 @@ describe('fetchBuildStartWithRetry against a real server', () => {
         await serverUp
         expect(response.status).toBe(200)
         expect(requests).toHaveLength(1)
-        expect(BStackLogger.warn).toHaveBeenCalledWith('[Start_Build] Attempt 1 failed with ECONNREFUSED, retrying in 1000ms')
+        expect(BStackLogger.warn).toHaveBeenCalledWith('[Start_Build] Attempt 1 failed with ECONNREFUSED, retrying in 2000ms')
     })
 })
