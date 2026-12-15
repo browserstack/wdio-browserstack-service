@@ -529,4 +529,40 @@ describe('AccessibilityModule', () => {
             expect(result).toEqual({})
         })
     })
+
+    describe('onSessionReload', () => {
+        it('carries the scan gate over to the new session id', () => {
+            accessibilityModule.accessibilityMap.set('old', true)
+
+            accessibilityModule.onSessionReload('old', 'new')
+
+            expect(accessibilityModule.accessibilityMap.get('new')).toBe(true)
+            expect(accessibilityModule.accessibilityMap.has('old')).toBe(false)
+        })
+
+        it('preserves a gate the user had closed with stopA11yScanning', () => {
+            accessibilityModule.accessibilityMap.set('old', false)
+
+            accessibilityModule.onSessionReload('old', 'new')
+
+            expect(accessibilityModule.accessibilityMap.get('new')).toBe(false)
+        })
+
+        it('does nothing when the old session was never registered', () => {
+            accessibilityModule.onSessionReload('old', 'new')
+
+            expect(accessibilityModule.accessibilityMap.has('new')).toBe(false)
+        })
+
+        it('ignores a no-op reload and missing ids', () => {
+            accessibilityModule.accessibilityMap.set('same', true)
+
+            accessibilityModule.onSessionReload('same', 'same')
+            accessibilityModule.onSessionReload(undefined as unknown as string, 'new')
+            accessibilityModule.onSessionReload('old', undefined as unknown as string)
+
+            expect(accessibilityModule.accessibilityMap.get('same')).toBe(true)
+            expect(accessibilityModule.accessibilityMap.has('new')).toBe(false)
+        })
+    })
 })
