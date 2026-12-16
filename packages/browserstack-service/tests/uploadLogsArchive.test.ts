@@ -30,11 +30,11 @@ const readArchiveEntry = async (gz: Buffer, entryName: string): Promise<string> 
     let content = ''
     await list({
         file: tarPath,
-        onentry: (e) => {
+        onEntry: async (e) => {
             if (String(e.path) !== entryName) {
                 return
             }
-            e.on('data', (chunk: Buffer) => { content += chunk.toString('utf8') })
+            content = await e.text()
         }
     })
     fs.rmSync(workDir, { recursive: true, force: true })
@@ -47,7 +47,7 @@ const readArchiveEntries = async (gz: Buffer) => {
     fs.writeFileSync(tarPath, zlib.gunzipSync(gz))
 
     const entries: string[] = []
-    await list({ file: tarPath, onentry: (e) => entries.push(String(e.path)) })
+    await list({ file: tarPath, onEntry: (e) => entries.push(String(e.path)) })
     fs.rmSync(workDir, { recursive: true, force: true })
     return entries
 }
@@ -239,6 +239,32 @@ describe('uploadLogs archive contents (SDK-7250)', () => {
 
         expect(results.every((r) => r && r.status === 'success')).toBe(true)
         expect(fetch).toHaveBeenCalledTimes(3)
+    })
+
+    it('writes flat, portable file entries with no owner names', async () => {
+        fs.writeFileSync(path.join(tmpProject, 'wdio.conf.js'), 'export const config = {}')
+
+        await uploadLogs('some_user', 'some_key', 'some_uuid', {})
+
+        const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-untar-meta-'))
+        const tarPath = path.join(workDir, 'logs.tar')
+        fs.writeFileSync(tarPath, zlib.gunzipSync(uploadedArchive!))
+        const entries: { path: string, type: string, uname?: string, gname?: string }[] = []
+        await list({
+            file: tarPath,
+            onEntry: (e) => {
+                entries.push({ path: String(e.path), type: String(e.type), uname: e.uname, gname: e.gname })
+            }
+        })
+        fs.rmSync(workDir, { recursive: true, force: true })
+
+        expect(entries.map((e) => e.path)).toContain('bstack-wdio-service.log')
+        for (const entry of entries) {
+            expect(entry.type).toBe('File')
+            expect(entry.path).not.toContain('/')
+            expect(entry.uname || '').toBe('')
+            expect(entry.gname || '').toBe('')
+        }
     })
 })
 
