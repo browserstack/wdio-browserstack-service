@@ -38,6 +38,8 @@ class _TestReporter extends WDIOReporter {
     private _sessionId?: string
     private _suiteName?: string
     private _suites: SuiteStats[] = []
+    /** SDK-8256: describe titles seen so far, to tell them apart inside a dotted fullTitle */
+    private _knownSuiteTitles = new Set<string>()
     private static _tests: Record<string, TestMeta> = {}
     private _gitConfigPath?: string
     private _gitConfigured: boolean = false
@@ -130,6 +132,7 @@ class _TestReporter extends WDIOReporter {
         }
         this._suiteName = filename
         this._suites.push(suiteStats)
+        this._knownSuiteTitles.add(suiteStats.title)
     }
 
     onSuiteEnd() {
@@ -182,8 +185,8 @@ class _TestReporter extends WDIOReporter {
         // failed first), nothing has started it and the finish below has nothing to attach to.
         // Hold it; service.after() reports it with a start unless it was started or reported by then.
         let parentChain: { title: string, parent: unknown } | null = null
-        for (const s of this._suites) {
-            parentChain = { title: s.title, parent: parentChain }
+        for (const title of this.suiteTitlesOfBlockedTest(stats)) {
+            parentChain = { title, parent: parentChain }
         }
         const unstarted = {
             title: stats.title,
@@ -193,7 +196,7 @@ class _TestReporter extends WDIOReporter {
             file: resolveSpecFile(stats.file, this._runnerSpec),
             ...(parentChain ? { ctx: { test: { parent: parentChain } } } : {})
         } as unknown as Frameworks.Test
-        queueUnstartedFailure(framework, `${stats.parent} - ${stats.title}`, unstarted, result, this._suites.at(-1)?.title)
+        queueUnstartedFailure(framework, `${stats.parent} - ${stats.title}`, unstarted, result, stats.parent || this._suites.at(-1)?.title)
 
         // pin now, in mocha's `fail` event: the queued report can run after mocha starts the next test
         framework.pinFailedAttempt(test)
@@ -265,6 +268,59 @@ class _TestReporter extends WDIOReporter {
             hookStats.state = 'passed'
         }
         this.listener.hookFinished(await this.getRunData(hookStats, 'HookRunFinished'))
+    }
+
+    /**
+     * SDK-8256: the describe titles above a test mocha failed for a hook failure, outermost first.
+     *
+     * The open-suite stack is not enough. For the tests a failed hook blocks, mocha
+     * (`Runner#failAffectedTests`) emits the test events for a suite AND its child suites without
+     * a `suite:start` for the children, and after a failed root "before all" no describe is opened
+     * at all. The describes that were never opened are taken from the test itself: its `parent`
+     * is its own describe, and `fullTitle` is every describe title and the test title joined by
+     * dots. A title may itself contain a dot, so what lies between the open suites and `parent`
+     * is only split into describes whose titles were already seen (an opened suite, or the
+     * `parent` of an earlier blocked test: mocha fails a suite's own tests before its children's).
+     * Whatever cannot be told apart is kept as one entry.
+     */
+    private suiteTitlesOfBlockedTest(stats: { title: string, parent?: string, fullTitle?: string }): string[] {
+        const open = this._suites.map((s) => s.title)
+        const parent = stats.parent
+        const fullTitle = stats.fullTitle || ''
+        if (!parent || fullTitle === [...open, stats.title].join('.')) {
+            return open
+        }
+        if (!fullTitle && open.at(-1) === parent) {
+            return open
+        }
+        const prefix = open.length > 0 ? `${open.join('.')}.` : ''
+        const tail = `${parent}.${stats.title}`
+        let between: string[] = []
+        if (fullTitle.startsWith(prefix) && fullTitle.endsWith(tail) && fullTitle.length >= prefix.length + tail.length) {
+            between = this.splitIntoKnownSuiteTitles(fullTitle.slice(prefix.length, fullTitle.length - tail.length).replace(/\.$/, ''))
+        }
+        this._knownSuiteTitles.add(parent)
+        return [...open, ...between, parent]
+    }
+
+    private splitIntoKnownSuiteTitles(dotted: string): string[] {
+        const titles: string[] = []
+        let rest = dotted
+        while (rest) {
+            let known = ''
+            for (const title of this._knownSuiteTitles) {
+                if (title.length > known.length && (rest === title || rest.startsWith(`${title}.`))) {
+                    known = title
+                }
+            }
+            if (!known) {
+                titles.push(rest)
+                break
+            }
+            titles.push(known)
+            rest = rest.slice(known.length + 1)
+        }
+        return titles
     }
 
     getHookIdentifier(hookStats: HookStats) {
