@@ -48,6 +48,8 @@ import { CLIUtils } from './cli/cliUtils.js'
 import WdioCucumberTestFramework from './cli/frameworks/wdioCucumberTestFramework.js'
 import WdioMochaTestFramework from './cli/frameworks/wdioMochaTestFramework.js'
 import type TestHubModule from './cli/modules/testHubModule.js'
+import type AutomateModule from './cli/modules/automateModule.js'
+import type AccessibilityModule from './cli/modules/accessibilityModule.js'
 
 const JASMINE_TOP_LEVEL_SUITE = 'Jasmine__TopLevel__Suite'
 
@@ -953,6 +955,12 @@ export default class BrowserstackService implements Services.ServiceInstance {
             if (instance) {
                 AutomationFramework.setState(instance, AutomationFrameworkConstants.KEY_FRAMEWORK_SESSION_ID, newSessionId)
             }
+            const accessibilityModule = BrowserstackCLI.getInstance().modules?.AccessibilityModule as AccessibilityModule | undefined
+            accessibilityModule?.onSessionReload(oldSessionId, newSessionId)
+            const testHubModule = BrowserstackCLI.getInstance().modules?.TestHubModule as TestHubModule | undefined
+            await testHubModule?.onSessionReload(oldSessionId, newSessionId)
+            const automateModule = BrowserstackCLI.getInstance().modules?.AutomateModule as AutomateModule | undefined
+            automateModule?.onSessionReload(oldSessionId, newSessionId)
         }
 
         if (setSessionStatus) {
