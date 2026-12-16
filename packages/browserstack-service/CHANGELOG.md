@@ -1,5 +1,16 @@
 # @wdio/browserstack-service
 
+## 9.46.0
+
+### Minor Changes
+
+- ed20d70: - Tests that call `browser.reloadSession()` are now linked to every BrowserStack session they ran on in Test Reporting & Analytics, including sessions created in hooks.
+  - Sessions created by `browser.reloadSession()` in a hook or between two reloads now carry the test's name and a pass/fail status on the Automate dashboard.
+
+### Patch Changes
+
+- d406235: - Bumped dev dependency vite 6.4.3 → 6.4.6 (via vitest) in package-lock.json to resolve a critical vite dev-server CVE (SDK-8437). No runtime or customer-facing change.
+
 ## 9.45.2
 
 ### Patch Changes
