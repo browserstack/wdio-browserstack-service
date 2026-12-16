@@ -266,6 +266,20 @@ describe('uploadLogs archive contents (SDK-7250)', () => {
             expect(entry.gname || '').toBe('')
         }
     })
+
+    it('uploads nothing when a staged entry is gone before it is archived', async () => {
+        fs.writeFileSync(path.join(tmpProject, 'wdio.conf.js'), 'export const config = {}')
+        const copySpy = vi.spyOn(fs, 'copyFileSync').mockImplementation(() => undefined)
+        const errorSpy = vi.spyOn(BStackLogger, 'error')
+
+        const result = await uploadLogs('some_user', 'some_key', 'some_uuid', {})
+        copySpy.mockRestore()
+
+        expect(result).toBeNull()
+        expect(fetch).not.toHaveBeenCalled()
+        expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('ENOENT'))
+        errorSpy.mockRestore()
+    })
 })
 
 describe('BStackLogger.flushLogFile', () => {
