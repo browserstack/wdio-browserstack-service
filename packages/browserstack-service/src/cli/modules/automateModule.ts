@@ -39,6 +39,8 @@ export default class AutomateModule extends BaseModule {
     logger = BStackLogger
     browserStackConfig: Options.Testrunner
     private sessionMap: Map<string, SessionData> = new Map()
+    // Sessions replaced by a reload before any test was known (e.g. in a before hook); the next test names them.
+    private unnamedSessionIds: Set<string> = new Set()
     // Worker-scoped like legacy `_specsRan`: never reset across reloadSession
     private mochaTestsRan = 0
 
@@ -131,6 +133,15 @@ export default class AutomateModule extends BaseModule {
         // onAfterExecute at all, leaving every session on the creation-time `sessionName`
         // capability. Restores the pre-9.27 behaviour, where the rename was issued per test.
         await this.flushSessionName(sessionId)
+
+        for (const unnamedSessionId of this.unnamedSessionIds) {
+            const unnamedSession = this.sessionMap.get(unnamedSessionId)
+            if (unnamedSession && !unnamedSession.lastTestName) {
+                unnamedSession.lastTestName = name
+                await this.flushSessionName(unnamedSessionId)
+            }
+        }
+        this.unnamedSessionIds.clear()
     }
 
     /**
@@ -159,6 +170,44 @@ export default class AutomateModule extends BaseModule {
         })
         sessionData.appliedName = name
         this.sessionMap.set(sessionId, sessionData)
+    }
+
+    /**
+     * Called from service.onReload once KEY_FRAMEWORK_SESSION_ID points at the new session.
+     * A session is otherwise named only when a test starts or ends on it, so a session created
+     * and replaced in between (two reloads in one test, a reload in a hook) kept no name, and one
+     * created in `after()` was never status-marked. Both sessions take the running test's name;
+     * with no test known yet (a reload in a before hook), the next test's.
+     */
+    async onSessionReload(oldSessionId: string, newSessionId: string) {
+        try {
+            const autoInstance = AutomationFramework.getTrackedInstance()
+            if (!autoInstance || !isBrowserstackSession(AutomationFramework.getDriver(autoInstance) as WebdriverIO.Browser)) {
+                return
+            }
+            const testContextOptions = this.config.testContextOptions as TestContextOptions
+            const instance = TestFramework.getTrackedInstance() as TestFrameworkInstance | undefined
+            const testName = !testContextOptions.skipSessionName && instance
+                ? (TestFramework.getState(instance, TestFrameworkConstants.KEY_AUTOMATE_SESSION_NAME) as string | undefined) ?? ''
+                : ''
+
+            for (const sessionId of [oldSessionId, newSessionId]) {
+                if (!sessionId) {
+                    continue
+                }
+                const sessionData = this.sessionMap.get(sessionId) ?? { lastTestName: '', testResults: new Map(), scenariosRan: 0 }
+                if (!sessionData.lastTestName) {
+                    sessionData.lastTestName = testName
+                }
+                this.sessionMap.set(sessionId, sessionData)
+                if (!sessionData.lastTestName && !testContextOptions.skipSessionName) {
+                    this.unnamedSessionIds.add(sessionId)
+                }
+                await this.flushSessionName(sessionId)
+            }
+        } catch (error) {
+            this.logger.debug(`onSessionReload: failed to name reloaded sessions: ${util.format(error)}`)
+        }
     }
 
     async onAfterTest(args: Record<string, unknown>) {
