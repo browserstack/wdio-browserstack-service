@@ -1,5 +1,16 @@
 # @wdio/browserstack-service
 
+## 8.57.0
+
+### Minor Changes
+
+- 05207bb: - Tests that call `browser.reloadSession()` are now linked to every BrowserStack session they ran on in Test Reporting & Analytics, including sessions created in hooks.
+  - Sessions created by `browser.reloadSession()` in a hook or between two reloads now carry the test's name and a pass/fail status on the Automate dashboard.
+
+### Patch Changes
+
+- 1f07dce: - Fixed a command injection issue in smart test selection, where a crafted git branch name could run shell commands (GHSA-5c46-x3qw-q7j7).
+
 ## 8.56.4
 
 ### Patch Changes
