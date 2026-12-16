@@ -1872,7 +1872,9 @@ export async function uploadLogs(user: string | undefined, key: string | undefin
                 file: tarPath,
                 cwd: tmpDir,
                 portable: true,
-                noDirRecurse: true
+                noDirRecurse: true,
+                // tar 8 downgrades an unreadable entry to a warning and ships the archive without it
+                strict: true
             },
             copiedFileNames
         )
