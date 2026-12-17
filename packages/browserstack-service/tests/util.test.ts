@@ -1636,14 +1636,25 @@ describe('validateCapsWithA11y', () => {
         })
     })
 
-    it('returns false if browser is not chrome', async () => {
+    it('returns false if browser is not chrome, edge or safari', async () => {
         const platformMeta = {
-            'browser_name': 'safari'
+            'browser_name': 'firefox'
         }
 
         expect(validateCapsWithA11y(undefined, platformMeta)).toEqual(false)
         expect(logInfoMock.mock.calls[0][0])
-            .toContain('Accessibility Automation will run only on Chrome and Edge browsers.')
+            .toContain('Accessibility Automation will run only on Chrome, Edge and Safari browsers.')
+    })
+
+    it('returns true for desktop Safari 18.4 or greater, and false below 18.4', async () => {
+        expect(validateCapsWithA11y(undefined, { browser_name: 'safari' })).toEqual(true)
+        expect(validateCapsWithA11y(undefined, { browser_name: 'Safari', browser_version: 'latest' })).toEqual(true)
+        expect(validateCapsWithA11y(undefined, { browser_name: 'safari', browser_version: '26.0' })).toEqual(true)
+        expect(validateCapsWithA11y(undefined, { browser_name: 'safari', browser_version: '18.4' })).toEqual(true)
+        expect(validateCapsWithA11y(undefined, { browser_name: 'safari', browser_version: '18.3' })).toEqual(false)
+        expect(logInfoMock.mock.calls[0][0]).toContain('Safari browser version 18.4 or greater')
+        expect(validateCapsWithA11y(undefined, { browser_name: 'safari', browser_version: '17' })).toEqual(false)
+        expect(utils.getMobileA11yScriptArgs()).toEqual({})
     })
 
     it('returns true for Edge 100 or greater, and false below 100 or in legacy headless mode', async () => {
