@@ -272,13 +272,16 @@ describe('uploadLogs archive contents (SDK-7250)', () => {
         const copySpy = vi.spyOn(fs, 'copyFileSync').mockImplementation(() => undefined)
         const errorSpy = vi.spyOn(BStackLogger, 'error')
 
-        const result = await uploadLogs('some_user', 'some_key', 'some_uuid', {})
-        copySpy.mockRestore()
+        try {
+            const result = await uploadLogs('some_user', 'some_key', 'some_uuid', {})
 
-        expect(result).toBeNull()
-        expect(fetch).not.toHaveBeenCalled()
-        expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('ENOENT'))
-        errorSpy.mockRestore()
+            expect(result).toBeNull()
+            expect(fetch).not.toHaveBeenCalled()
+            expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('ENOENT'))
+        } finally {
+            copySpy.mockRestore()
+            errorSpy.mockRestore()
+        }
     })
 })
 
