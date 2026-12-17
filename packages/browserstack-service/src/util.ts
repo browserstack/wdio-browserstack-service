@@ -598,6 +598,25 @@ export const setMobileA11yScriptTimeout = async (browser: WebdriverIO.Browser) =
 
 const EDGE_BROWSER_NAMES = ['edge', 'microsoftedge', 'msedge']
 
+// Matches the Node SDK's MINIMUM_SAFARI_VERSION.
+export const MIN_DESKTOP_SAFARI_VERSION = '18.4'
+
+const isVersionAtLeast = (version: string | number, minimum: string) => {
+    const parts = (v: string) => (String(v).match(/\d+(\.\d+)*/)?.[0] ?? '').split('.').map(Number)
+    const actual = parts(String(version))
+    if (Number.isNaN(actual[0])) {
+        return false
+    }
+    const min = parts(minimum)
+    for (let i = 0; i < min.length; i++) {
+        const a = actual[i] ?? 0
+        if (a !== min[i]) {
+            return a > min[i]
+        }
+    }
+    return true
+}
+
 const navigatedSessions = new Set<string>()
 
 /* Until a session's first url command the browser sits on its start page (data:, or Edge's https new tab, where the extension can't load), so there is nothing to scan. */
@@ -636,11 +655,19 @@ export const validateCapsWithA11y = (deviceName?: any, platformMeta?: { [key: st
 
         const browserName = platformMeta?.browser_name?.toLowerCase()
         const isEdge = EDGE_BROWSER_NAMES.includes(browserName)
-        if (browserName !== 'chrome' && !isEdge) {
-            BStackLogger.warn('Accessibility Automation will run only on Chrome and Edge browsers.')
+        const isSafari = browserName === 'safari'
+        if (browserName !== 'chrome' && !isEdge && !isSafari) {
+            BStackLogger.warn('Accessibility Automation will run only on Chrome, Edge and Safari browsers.')
             return false
         }
         const browserVersion = platformMeta?.browser_version
+        if (isSafari) {
+            if (!isUndefined(browserVersion) && !(browserVersion === 'latest' || isVersionAtLeast(browserVersion, MIN_DESKTOP_SAFARI_VERSION))) {
+                BStackLogger.warn(`Accessibility Automation will run only on Safari browser version ${MIN_DESKTOP_SAFARI_VERSION} or greater.`)
+                return false
+            }
+            return true
+        }
         if (isEdge) {
             if (!isUndefined(browserVersion) && !(browserVersion === 'latest' || parseFloat(browserVersion + '') >= 100)) {
                 BStackLogger.warn('Accessibility Automation will run only on Edge browser version 100 or greater.')
