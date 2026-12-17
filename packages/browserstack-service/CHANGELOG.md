@@ -1,5 +1,13 @@
 # @wdio/browserstack-service
 
+## 10.2.1
+
+### Patch Changes
+
+- 6b19b30: - Fixed tests not being reported when a Mocha root hook (`mochaOpts.rootHooks.beforeEach`) fails before the test starts.
+- 13b5b5f: - Fixed Accessibility Automation skipping desktop Safari sessions. Safari 18.4 and later is now scanned.
+- 3c247d2: - Upgraded the `tar` dependency from 7.x to 8.x (`^8.1.7`) to resolve security advisories affecting earlier versions.
+
 ## 10.2.0
 
 ### Minor Changes
