@@ -872,6 +872,36 @@ describe('onComplete', () => {
         expect((service as any).browserStackConfig.testObservability.buildStopped).toBe(true)
     })
 
+    it('prints the build link when test reporting is enabled', async () => {
+        vi.spyOn(BrowserstackCLI.getInstance(), 'isRunning').mockReturnValue(false)
+        vi.spyOn(utils, 'stopBuildUpstream').mockResolvedValue({ status: 'success', message: '' } as any)
+        process.env.BROWSERSTACK_OBSERVABILITY = 'true'
+        process.env[BROWSERSTACK_TESTHUB_UUID] = 'build123'
+        const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+
+        const service = new BrowserstackLauncher({} as any, [{}] as any, {} as any)
+        await service.onComplete()
+        expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('https://automation.browserstack.com/builds/build123'))
+
+        delete process.env.BROWSERSTACK_OBSERVABILITY
+        delete process.env[BROWSERSTACK_TESTHUB_UUID]
+    })
+
+    it('does not print the build link when the build start denied test reporting', async () => {
+        vi.spyOn(BrowserstackCLI.getInstance(), 'isRunning').mockReturnValue(false)
+        vi.spyOn(utils, 'stopBuildUpstream').mockResolvedValue({ status: 'error', message: '' } as any)
+        process.env.BROWSERSTACK_OBSERVABILITY = 'false'
+        process.env[BROWSERSTACK_TESTHUB_UUID] = 'build123'
+        const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+
+        const service = new BrowserstackLauncher({} as any, [{}] as any, {} as any)
+        await service.onComplete()
+        expect(logSpy).not.toHaveBeenCalledWith(expect.stringContaining('/builds/build123'))
+
+        delete process.env.BROWSERSTACK_OBSERVABILITY
+        delete process.env[BROWSERSTACK_TESTHUB_UUID]
+    })
+
     it('leaves buildStopped false when the direct-HTTP stop fails', async () => {
         vi.spyOn(BrowserstackCLI.getInstance(), 'isRunning').mockReturnValue(false)
         vi.spyOn(utils, 'stopBuildUpstream').mockResolvedValue({ status: 'error', message: 'boom' } as any)
