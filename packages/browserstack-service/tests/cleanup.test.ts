@@ -4,13 +4,15 @@ import { describe, expect, it, vi, beforeEach, afterEach, type Mock } from 'vite
 import BStackCleanup from '../src/cleanup.js'
 import { stopBuildUpstream, uploadLogs } from '../src/util.js'
 import { fireFunnelRequest } from '../src/instrumentation/funnelInstrumentation.js'
-import { BROWSERSTACK_TESTHUB_JWT } from '../src/constants.js'
+import { BROWSERSTACK_TESTHUB_JWT, BROWSERSTACK_TESTHUB_UUID, BROWSERSTACK_OBSERVABILITY } from '../src/constants.js'
+import { BStackLogger } from '../src/bstackLogger.js'
 import type { FunnelData } from '../src/types.js'
 
 vi.mock('../src/util.js', () => ({
     stopBuildUpstream: vi.fn(),
     uploadLogs: vi.fn(),
-    getErrorString: vi.fn((e) => String(e))
+    getErrorString: vi.fn((e) => String(e)),
+    isTrue: (value?: unknown) => (value + '').toLowerCase() === 'true'
 }))
 
 vi.mock('../src/instrumentation/funnelInstrumentation.js', () => ({
@@ -78,6 +80,24 @@ describe('BStackCleanup', () => {
             process.env[BROWSERSTACK_TESTHUB_JWT] = 'jwtToken'
             await BStackCleanup.executeObservabilityCleanup({} as any)
             expect(stopBuildUpstream).toBeCalledTimes(1)
+        })
+
+        it('prints the build link when test reporting is enabled', async () => {
+            process.env[BROWSERSTACK_TESTHUB_JWT] = 'jwtToken'
+            process.env[BROWSERSTACK_TESTHUB_UUID] = 'build123'
+            process.env[BROWSERSTACK_OBSERVABILITY] = 'true'
+            const infoSpy = vi.spyOn(BStackLogger, 'info').mockImplementation(() => {})
+            await BStackCleanup.executeObservabilityCleanup({} as any)
+            expect(infoSpy).toHaveBeenCalledWith(expect.stringContaining('/builds/build123'))
+        })
+
+        it('does not print the build link when test reporting was turned off by the build start', async () => {
+            process.env[BROWSERSTACK_TESTHUB_JWT] = 'jwtToken'
+            process.env[BROWSERSTACK_TESTHUB_UUID] = 'build123'
+            process.env[BROWSERSTACK_OBSERVABILITY] = 'false'
+            const infoSpy = vi.spyOn(BStackLogger, 'info').mockImplementation(() => {})
+            await BStackCleanup.executeObservabilityCleanup({} as any)
+            expect(infoSpy).not.toHaveBeenCalledWith(expect.stringContaining('/builds/'))
         })
     })
 
