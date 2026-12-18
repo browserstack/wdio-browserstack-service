@@ -534,9 +534,13 @@ export const launchTestSession = PerformanceTester.measureWrapper(PERFORMANCE_SD
         if (jsonResponse.build_hashed_id) {
             process.env[BROWSERSTACK_TESTHUB_UUID] = jsonResponse.build_hashed_id
             TestOpsConfig.getInstance().buildHashedId = jsonResponse.build_hashed_id
-            BStackLogger.info(`Testhub started with id: ${TestOpsConfig.getInstance()?.buildHashedId}`)
         }
         processLaunchBuildResponse(jsonResponse, options)
+        // A user without Test Reporting & Analytics access still gets a build_hashed_id back; don't announce it as started.
+        const observabilityDenied = Boolean(options.testObservability) && !isTrue(process.env[BROWSERSTACK_OBSERVABILITY])
+        if (jsonResponse.build_hashed_id && !(observabilityDenied && !isTrue(process.env[BROWSERSTACK_ACCESSIBILITY]))) {
+            BStackLogger.info(`Testhub started with id: ${TestOpsConfig.getInstance()?.buildHashedId}`)
+        }
         launchBuildUsage.success()
         return jsonResponse
     } catch (error: unknown) {
