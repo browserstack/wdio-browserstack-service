@@ -1,5 +1,11 @@
 # @wdio/browserstack-service
 
+## 9.46.2
+
+### Patch Changes
+
+- 78d13a7: - Fixed test runs losing all Test Reporting data when the reporting service briefly fails at build start: the build start is now retried on transient errors.
+
 ## 9.46.1
 
 ### Patch Changes
