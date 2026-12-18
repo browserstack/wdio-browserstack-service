@@ -1029,6 +1029,35 @@ describe('launchTestSession', () => {
         expect(result).toEqual(mockResponse)
     })
 
+    it('does not announce the build when the user has no test reporting access', async () => {
+        const mockResponse = {
+            observability: { success: false, code: 403, errors: [{ key: '', message: 'You do not have access to Test Reporting & Analytics' }] },
+            build_hashed_id: 'build_id'
+        }
+        vi.mocked(fetch).mockImplementation(vi.fn().mockResolvedValue({ json: vi.fn().mockResolvedValue(mockResponse) }))
+        vi.spyOn(testHubUtils, 'getProductMapForBuildStartCall').mockReturnValue({})
+        vi.spyOn(testHubUtils, 'handleErrorForObservability').mockImplementation(() => {
+            process.env[BROWSERSTACK_OBSERVABILITY] = 'false'
+        })
+        const infoSpy = vi.spyOn(bstackLogger.BStackLogger, 'info')
+
+        await launchTestSession({ framework: 'framework', testObservability: true } as any, {}, {}, {})
+        expect(testHubUtils.handleErrorForObservability).toHaveBeenCalledWith(mockResponse.observability)
+        expect(infoSpy).not.toHaveBeenCalledWith(expect.stringContaining('Testhub started with id'))
+        delete process.env[BROWSERSTACK_OBSERVABILITY]
+    })
+
+    it('announces the build when test reporting is granted', async () => {
+        const mockResponse = { observability: { success: true, options: {} }, build_hashed_id: 'build_id', jwt: 'jwt' }
+        vi.mocked(fetch).mockImplementation(vi.fn().mockResolvedValue({ json: vi.fn().mockResolvedValue(mockResponse) }))
+        vi.spyOn(testHubUtils, 'getProductMapForBuildStartCall').mockReturnValue({})
+        const infoSpy = vi.spyOn(bstackLogger.BStackLogger, 'info')
+
+        await launchTestSession({ framework: 'framework', testObservability: true } as any, {}, {}, {})
+        expect(infoSpy).toHaveBeenCalledWith('Testhub started with id: build_id')
+        delete process.env[BROWSERSTACK_OBSERVABILITY]
+    })
+
     it('includes test_management with testPlanId from options in build start payload', async () => {
         const mockResponse = { build_hashed_id: 'build_id', jwt: 'jwt' }
         const fetchMock = vi.fn().mockResolvedValue({
