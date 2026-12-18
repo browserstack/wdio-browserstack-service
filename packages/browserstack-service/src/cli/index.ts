@@ -29,6 +29,7 @@ import type { BrowserstackConfig, BrowserstackOptions, LaunchResponse } from '..
 import CrashReporter from '../crash-reporter.js'
 import PercyModule from './modules/percyModule.js'
 import APIUtils from './apiUtils.js'
+import * as RunContext from './runContext.js'
 
 /**
  * BrowserstackCLI - Singleton class for managing CLI operations
@@ -127,6 +128,7 @@ export class BrowserstackCLI {
             BStackLogger.warn(ACCESSIBILITY_BUILD_START_FAILED_WARNING)
         }
         this.isMainConnected = true
+        RunContext.configure('launcher', this.config, this.options, this.browserstackConfig)
     }
 
     /**
@@ -497,6 +499,7 @@ export class BrowserstackCLI {
             this.logger.info(`Connected to bin session: ${JSON.stringify(redactedResponse)}`)
             this.loadModules(response)
             this.isChildConnected = true
+            RunContext.configure('child', this.config, this.options, this.browserstackConfig)
             PerformanceTester.end(PerformanceEvents.SDK_CONNECT_BIN_SESSION)
         } catch (error) {
             PerformanceTester.end(PerformanceEvents.SDK_CONNECT_BIN_SESSION, false, util.format(error))
