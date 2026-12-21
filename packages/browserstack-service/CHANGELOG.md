@@ -1,5 +1,12 @@
 # @wdio/browserstack-service
 
+## 9.46.3
+
+### Patch Changes
+
+- d27ae15: - Upgraded the `tar` dependency from 7.x to 8.x (`^8.1.7`) to resolve security advisories affecting earlier versions.
+  - If you install with Yarn 1 on Node.js 20, run `yarn install --ignore-engines` (or set `ignore-engines true` in `.yarnrc`). `tar` 8 declares Node.js 22 or newer, and Yarn 1 stops the install on that check; the service itself still runs on Node.js 18.20 and later. With npm, the same check only prints an `EBADENGINE` warning and the install succeeds.
+
 ## 9.46.2
 
 ### Patch Changes
