@@ -1,5 +1,11 @@
 # @wdio/browserstack-service
 
+## 8.57.1
+
+### Patch Changes
+
+- 94c6cb9: - Users without Test Reporting & Analytics access no longer see a build started message or a build link in the console.
+
 ## 8.57.0
 
 ### Minor Changes
