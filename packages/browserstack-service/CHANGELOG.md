@@ -1,5 +1,11 @@
 # @wdio/browserstack-service
 
+## 10.2.3
+
+### Patch Changes
+
+- ec27466: - Users without Test Reporting & Analytics access no longer see a build started message or a build link in the console.
+
 ## 10.2.2
 
 ### Patch Changes
