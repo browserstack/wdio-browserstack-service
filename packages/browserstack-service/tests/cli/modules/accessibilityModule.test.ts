@@ -51,7 +51,8 @@ vi.mock('../../../src/util.js', () => ({
     getAppA11yResultsSummary: vi.fn().mockResolvedValue({}),
     _getParamsForAppAccessibility: vi.fn().mockReturnValue('{}'),
     formatString: vi.fn().mockReturnValue('formatted-script'),
-    isBrowserstackSession: vi.fn().mockReturnValue(true)
+    isBrowserstackSession: vi.fn().mockReturnValue(true),
+    getCentralUser: vi.fn().mockReturnValue({})
 }))
 
 vi.mock('../../../src/cli/grpcClient.js', () => ({
@@ -84,7 +85,7 @@ import { AutomationFrameworkState } from '../../../src/cli/states/automationFram
 import { HookState } from '../../../src/cli/states/hookState.js'
 import { TestFrameworkState } from '../../../src/cli/states/testFrameworkState.js'
 import { BrowserstackCLI } from '../../../src/cli/index.js'
-import { shouldScanTestForAccessibility, validateCapsWithA11y, validateCapsWithAppA11y } from '../../../src/util.js'
+import { getCentralUser, shouldScanTestForAccessibility, validateCapsWithA11y, validateCapsWithAppA11y } from '../../../src/util.js'
 import accessibilityScripts from '../../../src/scripts/accessibility-scripts.js'
 
 describe('AccessibilityModule', () => {
@@ -301,6 +302,42 @@ describe('AccessibilityModule', () => {
             } finally {
                 accessibilityScripts.commandsToWrap = originalCommandsToWrap
             }
+        })
+    })
+
+    describe('commandWrapper', () => {
+        const command = { name: 'click', class: 'Element' }
+        const wrap = (originFunction: Function, ...args: any[]) =>
+            (accessibilityModule as any).commandWrapper(command, originFunction, ...args)
+
+        it('does not send a failed command again for App LCNC', async () => {
+            vi.mocked(getCentralUser).mockReturnValue({ app_lcnc: true })
+            const originFunction = vi.fn().mockRejectedValue(new Error('hub timeout'))
+
+            await expect(wrap(originFunction, 'arg')).rejects.toThrow('hub timeout')
+            expect(originFunction).toHaveBeenCalledTimes(1)
+        })
+
+        it('still sends a failed command again outside App LCNC', async () => {
+            vi.mocked(getCentralUser).mockReturnValue({})
+            const originFunction = vi.fn()
+                .mockRejectedValueOnce(new Error('hub timeout'))
+                .mockResolvedValueOnce('second')
+
+            await expect(wrap(originFunction, 'arg')).resolves.toBe('second')
+            expect(originFunction).toHaveBeenCalledTimes(2)
+            expect(originFunction).toHaveBeenLastCalledWith('arg')
+        })
+
+        it('runs the command once for App LCNC when the wrapper fails before it', async () => {
+            vi.mocked(getCentralUser).mockReturnValue({ app_lcnc: true })
+            vi.mocked(AutomationFramework.getTrackedInstance).mockImplementation(() => {
+                throw new Error('no tracked instance')
+            })
+            const originFunction = vi.fn().mockResolvedValue('ok')
+
+            await expect(wrap(originFunction)).resolves.toBe('ok')
+            expect(originFunction).toHaveBeenCalledTimes(1)
         })
     })
 
