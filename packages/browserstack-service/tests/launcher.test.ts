@@ -177,6 +177,44 @@ describe('onPrepare', () => {
         expect(setupPercySpy).toHaveBeenCalledTimes(1)
     })
 
+    describe('accessibility extension on non-BrowserStack infra', () => {
+        const localConfig = { ...config, hostname: 'localhost' }
+
+        beforeEach(() => {
+            process.env.BSTACK_A11Y_JWT = 'a11y-jwt'
+        })
+
+        afterEach(() => {
+            delete process.env.BSTACK_A11Y_JWT
+        })
+
+        it('leaves the extension to the CLI when the CLI is running', async () => {
+            const isRunningSpy = vi.spyOn(BrowserstackCLI.getInstance(), 'isRunning').mockReturnValue(true)
+            const service = new BrowserstackLauncher({ testObservability: false, accessibility: true } as any, caps, localConfig)
+            const updateCapsSpy = vi.spyOn(service, '_updateObjectTypeCaps')
+            try {
+                await service.onPrepare(localConfig, caps)
+            } finally {
+                isRunningSpy.mockRestore()
+            }
+
+            expect(updateCapsSpy).not.toHaveBeenCalledWith(expect.anything(), 'goog:chromeOptions', expect.anything())
+        })
+
+        it('adds the extension when the CLI is not running', async () => {
+            const isRunningSpy = vi.spyOn(BrowserstackCLI.getInstance(), 'isRunning').mockReturnValue(false)
+            const service = new BrowserstackLauncher({ testObservability: false, accessibility: true } as any, caps, localConfig)
+            const updateCapsSpy = vi.spyOn(service, '_updateObjectTypeCaps')
+            try {
+                await service.onPrepare(localConfig, caps)
+            } finally {
+                isRunningSpy.mockRestore()
+            }
+
+            expect(updateCapsSpy).toHaveBeenCalledWith(caps, 'goog:chromeOptions', expect.anything())
+        })
+    })
+
     describe('server config from the CLI', () => {
         const mochaConfig = () => ({ user: 'foobaruser', key: '12345', framework: 'mocha', maxInstances: 10, capabilities: [] }) as any
         const twoCaps = () => [
