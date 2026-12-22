@@ -499,7 +499,8 @@ export default class BrowserstackLauncherService implements Services.ServiceInst
         }
 
         //added checks for Accessibility running on non-bstack infra
-        if (isAccessibilityAutomationSession(this._accessibilityAutomation) && (process.env.BROWSERSTACK_TURBOSCALE || !shouldAddServiceVersion(this._config, this._options.testObservability))){
+        // When the CLI is running it adds the extension at driver init; adding it here too loads it twice.
+        if (!BrowserstackCLI.getInstance().isRunning() && isAccessibilityAutomationSession(this._accessibilityAutomation) && (process.env.BROWSERSTACK_TURBOSCALE || !shouldAddServiceVersion(this._config, this._options.testObservability))){
             const overrideOptions: Partial<Capabilities.ChromeOptions> = accessibilityScripts.ChromeExtension
             this._updateObjectTypeCaps(capabilities, 'goog:chromeOptions', overrideOptions)
         }
