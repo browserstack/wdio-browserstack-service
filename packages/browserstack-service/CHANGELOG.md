@@ -1,5 +1,11 @@
 # @wdio/browserstack-service
 
+## 9.46.4
+
+### Patch Changes
+
+- ad0fbdc: - Fixed accessibility results being saved twice per test when running on a local chromedriver.
+
 ## 9.46.3
 
 ### Patch Changes
