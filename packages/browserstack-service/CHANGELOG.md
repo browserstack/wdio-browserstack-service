@@ -1,5 +1,48 @@
 # @wdio/browserstack-service
 
+## 9.46.4
+
+### Patch Changes
+
+- ad0fbdc: - Fixed accessibility results being saved twice per test when running on a local chromedriver.
+
+## 9.46.3
+
+### Patch Changes
+
+- d27ae15: - Upgraded the `tar` dependency from 7.x to 8.x (`^8.1.7`) to resolve security advisories affecting earlier versions.
+  - If you install with Yarn 1 on Node.js 20, run `yarn install --ignore-engines` (or set `ignore-engines true` in `.yarnrc`). `tar` 8 declares Node.js 22 or newer, and Yarn 1 stops the install on that check; the service itself still runs on Node.js 18.20 and later. With npm, the same check only prints an `EBADENGINE` warning and the install succeeds.
+
+## 9.46.2
+
+### Patch Changes
+
+- 78d13a7: - Fixed test runs losing all Test Reporting data when the reporting service briefly fails at build start: the build start is now retried on transient errors.
+
+## 9.46.1
+
+### Patch Changes
+
+- 16df5e7: - Fixed tests not being reported when a Mocha root hook (`mochaOpts.rootHooks.beforeEach`) fails before the test starts.
+- 2b9cc5b: - Fixed Accessibility Automation skipping desktop Safari sessions. Safari 18.4 and later is now scanned.
+
+## 9.46.0
+
+### Minor Changes
+
+- ed20d70: - Tests that call `browser.reloadSession()` are now linked to every BrowserStack session they ran on in Test Reporting & Analytics, including sessions created in hooks.
+  - Sessions created by `browser.reloadSession()` in a hook or between two reloads now carry the test's name and a pass/fail status on the Automate dashboard.
+
+### Patch Changes
+
+- d406235: - Bumped dev dependency vite 6.4.3 → 6.4.6 (via vitest) in package-lock.json to resolve a critical vite dev-server CVE (SDK-8437). No runtime or customer-facing change.
+
+## 9.45.2
+
+### Patch Changes
+
+- 80c7121: - Fixed tests excluded by `mochaOpts.grep` being reported as skipped when a hook failed during the run.
+
 ## 9.45.1
 
 ### Patch Changes

@@ -26,6 +26,7 @@ import AccessibilityHandler from './accessibility-handler.js'
 import CustomTagsHandler from './custom-tags-handler.js'
 import { classifyMochaHookTitle, setCurrentMochaHookWindow } from './customTags.js'
 import type TestHubModule from './cli/modules/testHubModule.js'
+import type AutomateModule from './cli/modules/automateModule.js'
 import UploadAttachmentModule from './cli/modules/uploadAttachmentModule.js'
 import { BStackLogger } from './bstackLogger.js'
 import PercyHandler from './Percy/Percy-Handler.js'
@@ -38,7 +39,7 @@ import * as PERFORMANCE_SDK_EVENTS from './instrumentation/performance/constants
 import { EVENTS } from './instrumentation/performance/constants.js'
 import { getDriverInitFailureDeadlineMs, sendDriverInitFailure, stripWebDriverRequestDetails } from './instrumentation/funnelInstrumentation.js'
 import { BrowserstackCLI } from './cli/index.js'
-import { drainSkipReports, markTestStarted, reportSuiteSkipped } from './cli/skipReporter.js'
+import { drainSkipReports, markTestStarted, reportSuiteSkipped, setMochaGrep } from './cli/skipReporter.js'
 import { CLIUtils } from './cli/cliUtils.js'
 
 import { _fetch as fetch } from './fetchWrapper.js'
@@ -114,6 +115,9 @@ export default class BrowserstackService implements Services.ServiceInstance {
         // strict 'true' string compare and would miss a numeric `bail: 1`
         const bailOpt: unknown = this._config?.mochaOpts?.bail
         this._mochaBail = this._config?.framework === 'mocha' && Boolean(bailOpt) && !isFalse(bailOpt)
+        if (this._config?.framework === 'mocha') {
+            setMochaGrep(this._config.mochaOpts)
+        }
 
         PerformanceTester.startMonitoring('performance-report-service.csv')
         if (shouldProcessEventForTesthub('')) {
@@ -1111,6 +1115,10 @@ export default class BrowserstackService implements Services.ServiceInstance {
             // rest of the reloading test would go unscanned.
             const accessibilityModule = BrowserstackCLI.getInstance().modules?.[AccessibilityModule.MODULE_NAME] as AccessibilityModule | undefined
             accessibilityModule?.onSessionReload(oldSessionId, newSessionId)
+            const testHubModule = BrowserstackCLI.getInstance().modules?.TestHubModule as TestHubModule | undefined
+            await testHubModule?.onSessionReload(oldSessionId, newSessionId)
+            const automateModule = BrowserstackCLI.getInstance().modules?.AutomateModule as AutomateModule | undefined
+            await automateModule?.onSessionReload(oldSessionId, newSessionId)
         }
 
         // The classic handler holds state exactly when its `before()` ran, which is the inverse of

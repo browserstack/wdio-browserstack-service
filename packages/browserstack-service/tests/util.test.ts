@@ -1031,6 +1031,35 @@ describe('launchTestSession', () => {
         expect(result).toEqual(mockResponse)
     })
 
+    it('does not announce the build when the user has no test reporting access', async () => {
+        const mockResponse = {
+            observability: { success: false, code: 403, errors: [{ key: '', message: 'You do not have access to Test Reporting & Analytics' }] },
+            build_hashed_id: 'build_id'
+        }
+        vi.mocked(fetch).mockImplementation(vi.fn().mockResolvedValue({ json: vi.fn().mockResolvedValue(mockResponse) }))
+        vi.spyOn(testHubUtils, 'getProductMapForBuildStartCall').mockReturnValue({})
+        vi.spyOn(testHubUtils, 'handleErrorForObservability').mockImplementation(() => {
+            process.env[BROWSERSTACK_OBSERVABILITY] = 'false'
+        })
+        const infoSpy = vi.spyOn(bstackLogger.BStackLogger, 'info')
+
+        await launchTestSession({ framework: 'framework', testObservability: true } as any, {}, {}, {})
+        expect(testHubUtils.handleErrorForObservability).toHaveBeenCalledWith(mockResponse.observability)
+        expect(infoSpy).not.toHaveBeenCalledWith(expect.stringContaining('Testhub started with id'))
+        delete process.env[BROWSERSTACK_OBSERVABILITY]
+    })
+
+    it('announces the build when test reporting is granted', async () => {
+        const mockResponse = { observability: { success: true, options: {} }, build_hashed_id: 'build_id', jwt: 'jwt' }
+        vi.mocked(fetch).mockImplementation(vi.fn().mockResolvedValue({ json: vi.fn().mockResolvedValue(mockResponse) }))
+        vi.spyOn(testHubUtils, 'getProductMapForBuildStartCall').mockReturnValue({})
+        const infoSpy = vi.spyOn(bstackLogger.BStackLogger, 'info')
+
+        await launchTestSession({ framework: 'framework', testObservability: true } as any, {}, {}, {})
+        expect(infoSpy).toHaveBeenCalledWith('Testhub started with id: build_id')
+        delete process.env[BROWSERSTACK_OBSERVABILITY]
+    })
+
     it('includes test_management with testPlanId from options in build start payload', async () => {
         const mockResponse = { build_hashed_id: 'build_id', jwt: 'jwt' }
         const fetchMock = vi.fn().mockResolvedValue({
@@ -1073,6 +1102,239 @@ describe('launchTestSession', () => {
         const [, reqOptions] = fetchMock.mock.calls[0]
         const body = JSON.parse(reqOptions.body)
         expect(body.test_management).toEqual({ test_plan_id: undefined })
+    })
+})
+
+describe('fetchBuildStartWithRetry', () => {
+    const url = 'https://collector.example/api/v2/builds'
+    const init = { method: 'POST', body: '{}' }
+    let warnSpy: ReturnType<typeof vi.spyOn>
+    let callTimes: number[]
+
+    const fetchFails = (cause: Record<string, unknown>) => {
+        const reason = Object.assign(new Error(String(cause.message ?? cause.code)), cause)
+        return Promise.reject(new TypeError('fetch failed', { cause: reason }))
+    }
+    const mockFetch = (...results: Array<() => Promise<Response>>) => {
+        callTimes = []
+        const fetchMock = vi.mocked(fetch)
+        fetchMock.mockReset()
+        fetchMock.mockImplementation((() => {
+            callTimes.push(Date.now())
+            const next = results.length > 1 ? results.shift()! : results[0]
+            return next()
+        }) as unknown as typeof fetch)
+    }
+    const status = (code: number, headers: Record<string, string> = {}, body = '{}') => () => Promise.resolve(new Response(body, { status: code, headers }))
+    const run = async (promise: Promise<unknown>) => {
+        const settled = promise.then((value) => ({ value }), (error) => ({ error }))
+        await vi.runAllTimersAsync()
+        return settled as Promise<{ value?: Response, error?: unknown }>
+    }
+
+    beforeEach(() => {
+        vi.useRealTimers()
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] }).setSystemTime(new Date('2020-01-01'))
+        vi.spyOn(Math, 'random').mockReturnValue(0.5)
+        warnSpy = vi.spyOn(bstackLogger.BStackLogger, 'warn')
+    })
+
+    afterEach(() => {
+        vi.mocked(Math.random).mockRestore()
+        warnSpy.mockRestore()
+        vi.mocked(fetch).mockReset()
+        vi.useFakeTimers({ toFake: ['Date'] }).setSystemTime(new Date('2020-01-01'))
+    })
+
+    it('makes a single request when the first attempt succeeds', async () => {
+        mockFetch(status(200))
+        const { value } = await run(utils.fetchBuildStartWithRetry(url, init))
+        expect(value?.status).toBe(200)
+        expect(callTimes).toHaveLength(1)
+        expect(vi.mocked(fetch).mock.calls[0]).toEqual([url, init])
+        expect(warnSpy).not.toHaveBeenCalled()
+    })
+
+    it('retries a 503 and returns the next success', async () => {
+        mockFetch(status(503), status(200, {}, '{"jwt":"jwt"}'))
+        const { value } = await run(utils.fetchBuildStartWithRetry(url, init))
+        expect(await value?.json()).toEqual({ jwt: 'jwt' })
+        expect(callTimes).toEqual([0, 2000].map((ms) => new Date('2020-01-01').getTime() + ms))
+        expect(warnSpy).toHaveBeenCalledWith('[Start_Build] Attempt 1 failed with HTTP 503, retrying in 2000ms')
+    })
+
+    it.each([429, 503, 521, 522])('retries HTTP %i', async (code) => {
+        mockFetch(status(code), status(200))
+        const { value } = await run(utils.fetchBuildStartWithRetry(url, init))
+        expect(value?.status).toBe(200)
+        expect(callTimes).toHaveLength(2)
+    })
+
+    it.each([500, 502, 504, 524])('does not retry HTTP %i, which can follow a created build', async (code) => {
+        mockFetch(status(code), status(200))
+        const { value } = await run(utils.fetchBuildStartWithRetry(url, init))
+        expect(value?.status).toBe(code)
+        expect(callTimes).toHaveLength(1)
+        expect(warnSpy).not.toHaveBeenCalled()
+    })
+
+    it('waits for Retry-After seconds instead of the backoff on an HTML 503', async () => {
+        mockFetch(status(503, { 'Retry-After': '3', 'Content-Type': 'text/html' }, '<html>503 Service Unavailable</html>'), status(200))
+        const promise = utils.fetchBuildStartWithRetry(url, init)
+        await vi.advanceTimersByTimeAsync(2999)
+        expect(callTimes).toHaveLength(1)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(callTimes).toHaveLength(2)
+        expect((await promise).status).toBe(200)
+        expect(warnSpy).toHaveBeenCalledWith('[Start_Build] Attempt 1 failed with HTTP 503, retrying in 3000ms')
+    })
+
+    it('waits until a Retry-After HTTP date', async () => {
+        const retryAt = new Date(new Date('2020-01-01').getTime() + 4000).toUTCString()
+        mockFetch(status(503, { 'Retry-After': retryAt }), status(200))
+        await run(utils.fetchBuildStartWithRetry(url, init))
+        expect(callTimes[1] - callTimes[0]).toBe(4000)
+    })
+
+    it.each(['1.5', '-1'])('uses the backoff when Retry-After is %s (neither seconds nor a date)', async (retryAfter) => {
+        mockFetch(status(503, { 'Retry-After': retryAfter }), status(200))
+        await run(utils.fetchBuildStartWithRetry(url, init))
+        expect(callTimes[1] - callTimes[0]).toBe(2000)
+    })
+
+    it('does not retry when Retry-After does not fit in the budget', async () => {
+        mockFetch(status(503, { 'Retry-After': '30' }))
+        const { value } = await run(utils.fetchBuildStartWithRetry(url, init))
+        expect(value?.status).toBe(503)
+        expect(callTimes).toHaveLength(1)
+        expect(warnSpy).not.toHaveBeenCalled()
+    })
+
+    it('makes at most 3 attempts, waiting 2000 and 4000ms, and returns the last response', async () => {
+        mockFetch(status(503, {}, '{"attempt":1}'), status(503, {}, '{"attempt":2}'), status(503, {}, '{"attempt":3}'))
+        const { value } = await run(utils.fetchBuildStartWithRetry(url, init))
+        const start = new Date('2020-01-01').getTime()
+        expect(callTimes).toEqual([start, start + 2000, start + 6000])
+        expect(value?.status).toBe(503)
+        expect(await value?.json()).toEqual({ attempt: 3 })
+        expect(warnSpy.mock.calls.map(([message]) => message)).toEqual([
+            '[Start_Build] Attempt 1 failed with HTTP 503, retrying in 2000ms',
+            '[Start_Build] Attempt 2 failed with HTTP 503, retrying in 4000ms'
+        ])
+    })
+
+    it.each([[0, 1600], [1, 2400]])('varies the wait by up to 20%% (random %f gives %ims)', async (random, expectedWait) => {
+        vi.mocked(Math.random).mockReturnValue(random)
+        mockFetch(status(503), status(200))
+        await run(utils.fetchBuildStartWithRetry(url, init))
+        expect(callTimes[1] - callTimes[0]).toBe(expectedWait)
+    })
+
+    it('stops retrying once the next attempt would end past 12s from the first', async () => {
+        mockFetch(() => new Promise((resolve) => setTimeout(() => resolve(new Response('{}', { status: 503 })), 3000)))
+        const { value } = await run(utils.fetchBuildStartWithRetry(url, init))
+        // Attempts start at 0 and 5s; a third would start at 8s + 4s = 12s and, with the 1s
+        // margin for the request, pass the budget.
+        expect(callTimes.map((time) => time - callTimes[0])).toEqual([0, 5000])
+        expect(value?.status).toBe(503)
+    })
+
+    it.each([400, 401, 403, 404, 409, 422, 501, 505])('does not retry HTTP %i', async (code) => {
+        mockFetch(status(code))
+        const { value } = await run(utils.fetchBuildStartWithRetry(url, init))
+        expect(value?.status).toBe(code)
+        expect(callTimes).toHaveLength(1)
+    })
+
+    it.each([
+        ['a timeout', () => Promise.reject(new DOMException('The operation was aborted due to timeout', 'TimeoutError'))],
+        ['an abort', () => Promise.reject(new DOMException('This operation was aborted', 'AbortError'))],
+        ['an undici headers timeout', () => fetchFails({ code: 'UND_ERR_HEADERS_TIMEOUT' })],
+        ['a connection reset', () => fetchFails({ code: 'ECONNRESET', message: 'read ECONNRESET' })],
+        ['a socket closed by the server', () => fetchFails({ code: 'UND_ERR_SOCKET', name: 'SocketError', message: 'other side closed' })],
+        ['a broken pipe', () => fetchFails({ code: 'EPIPE' })],
+        ['an error without a code', () => Promise.reject(new Error('boom'))]
+    ])('does not retry %s', async (_label, result) => {
+        mockFetch(result as () => Promise<Response>)
+        const { error } = await run(utils.fetchBuildStartWithRetry(url, init))
+        expect(error).toBeDefined()
+        expect(callTimes).toHaveLength(1)
+        expect(warnSpy).not.toHaveBeenCalled()
+    })
+
+    it.each([
+        'ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH'
+    ])('retries a request that was never sent (%s)', async (code) => {
+        mockFetch(() => fetchFails({ code }), status(200))
+        const { value } = await run(utils.fetchBuildStartWithRetry(url, init))
+        expect(value?.status).toBe(200)
+        expect(callTimes).toHaveLength(2)
+        expect(warnSpy).toHaveBeenCalledWith(`[Start_Build] Attempt 1 failed with ${code}, retrying in 2000ms`)
+    })
+
+    it.each([
+        'SELF_SIGNED_CERT_IN_CHAIN', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+        'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'CERT_HAS_EXPIRED'
+    ])('does not retry a certificate failure (%s)', async (code) => {
+        mockFetch(() => fetchFails({ code }), status(200))
+        const { error } = await run(utils.fetchBuildStartWithRetry(url, init))
+        expect(error).toBeInstanceOf(TypeError)
+        expect(((error as Error).cause as { code?: string }).code).toBe(code)
+        expect(callTimes).toHaveLength(1)
+        expect(warnSpy).not.toHaveBeenCalled()
+    })
+
+    it('finds the code on an AggregateError from a dual-stack connect', async () => {
+        const refused = Object.assign(new AggregateError([
+            Object.assign(new Error('connect ECONNREFUSED ::1:443'), { code: 'ECONNREFUSED' }),
+            Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:443'), { code: 'ECONNREFUSED' })
+        ]), { code: 'ECONNREFUSED' })
+        mockFetch(() => Promise.reject(new TypeError('fetch failed', { cause: refused })), status(200))
+        await run(utils.fetchBuildStartWithRetry(url, init))
+        expect(callTimes).toHaveLength(2)
+    })
+
+    it('throws the last error once a never-sent request has used all attempts', async () => {
+        let attempt = 0
+        mockFetch(() => fetchFails({ code: 'ENOTFOUND', message: `getaddrinfo ENOTFOUND attempt ${++attempt}` }))
+        const { error } = await run(utils.fetchBuildStartWithRetry(url, init))
+        expect(callTimes).toHaveLength(3)
+        expect(error).toBeInstanceOf(TypeError)
+        expect(((error as Error).cause as Error).message).toBe('getaddrinfo ENOTFOUND attempt 3')
+    })
+
+    describe('through launchTestSession', () => {
+        beforeEach(() => {
+            vi.mocked(gitRepoInfo).mockReturnValue({} as any)
+            vi.spyOn(testHubUtils, 'getProductMapForBuildStartCall').mockReturnValue({})
+        })
+
+        const launch = () => run(launchTestSession({ framework: 'framework' } as any, {}, {}, {}) as Promise<any>) as Promise<{ value?: any }>
+
+        it('gives the caller the same result after exhausted retries as after a single failed attempt', async () => {
+            const errorBody = '{"error":"Internal Server Error"}'
+            mockFetch(status(400, {}, errorBody))
+            const single = await launch()
+            expect(callTimes).toHaveLength(1)
+
+            mockFetch(status(503, {}, errorBody))
+            const retried = await launch()
+            expect(callTimes).toHaveLength(3)
+            expect(retried).toEqual(single)
+        })
+
+        it('returns null as before when every attempt gets an HTML error page', async () => {
+            mockFetch(status(503, { 'Retry-After': '0', 'Content-Type': 'text/html' }, '<html>503</html>'))
+            const { value } = await launch()
+            expect(callTimes).toHaveLength(3)
+            expect(value).toBeNull()
+        })
+
+        it('returns the build once a retry succeeds', async () => {
+            mockFetch(status(503), status(200, {}, '{"build_hashed_id":"build_id","jwt":"jwt"}'))
+            const { value } = await launch()
+            expect(value).toEqual({ build_hashed_id: 'build_id', jwt: 'jwt' })
+        })
     })
 })
 
@@ -1652,14 +1914,25 @@ describe('validateCapsWithA11y', () => {
         })
     })
 
-    it('returns false if browser is not chrome', async () => {
+    it('returns false if browser is not chrome, edge or safari', async () => {
         const platformMeta = {
-            'browser_name': 'safari'
+            'browser_name': 'firefox'
         }
 
         expect(validateCapsWithA11y(undefined, platformMeta)).toEqual(false)
         expect(logInfoMock.mock.calls[0][0])
-            .toContain('Accessibility Automation will run only on Chrome and Edge browsers.')
+            .toContain('Accessibility Automation will run only on Chrome, Edge and Safari browsers.')
+    })
+
+    it('returns true for desktop Safari 18.4 or greater, and false below 18.4', async () => {
+        expect(validateCapsWithA11y(undefined, { browser_name: 'safari' })).toEqual(true)
+        expect(validateCapsWithA11y(undefined, { browser_name: 'Safari', browser_version: 'latest' })).toEqual(true)
+        expect(validateCapsWithA11y(undefined, { browser_name: 'safari', browser_version: '26.0' })).toEqual(true)
+        expect(validateCapsWithA11y(undefined, { browser_name: 'safari', browser_version: '18.4' })).toEqual(true)
+        expect(validateCapsWithA11y(undefined, { browser_name: 'safari', browser_version: '18.3' })).toEqual(false)
+        expect(logInfoMock.mock.calls[0][0]).toContain('Safari browser version 18.4 or greater')
+        expect(validateCapsWithA11y(undefined, { browser_name: 'safari', browser_version: '17' })).toEqual(false)
+        expect(utils.getMobileA11yScriptArgs()).toEqual({})
     })
 
     it('returns true for Edge 100 or greater, and false below 100 or in legacy headless mode', async () => {
