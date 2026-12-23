@@ -1,5 +1,48 @@
 # @wdio/browserstack-service
 
+## 10.2.4
+
+### Patch Changes
+
+- a29fdbf: - Fixed accessibility results being saved twice per test when running on a local chromedriver.
+
+## 10.2.3
+
+### Patch Changes
+
+- ec27466: - Users without Test Reporting & Analytics access no longer see a build started message or a build link in the console.
+
+## 10.2.2
+
+### Patch Changes
+
+- 2b7a1f9: - Fixed test runs losing all Test Reporting data when the reporting service briefly fails at build start: the build start is now retried on transient errors.
+
+## 10.2.1
+
+### Patch Changes
+
+- 6b19b30: - Fixed tests not being reported when a Mocha root hook (`mochaOpts.rootHooks.beforeEach`) fails before the test starts.
+- 13b5b5f: - Fixed Accessibility Automation skipping desktop Safari sessions. Safari 18.4 and later is now scanned.
+- 3c247d2: - Upgraded the `tar` dependency from 7.x to 8.x (`^8.1.7`) to resolve security advisories affecting earlier versions.
+
+## 10.2.0
+
+### Minor Changes
+
+- 38710dc: - Tests that call `browser.reloadSession()` are now linked to every BrowserStack session they ran on in Test Reporting & Analytics, including sessions created in hooks.
+  - Sessions created by `browser.reloadSession()` in a hook or between two reloads now carry the test's name and a pass/fail status on the Automate dashboard.
+
+### Patch Changes
+
+- ee69ab6: - Bumped dev dependency vite 6.4.3 → 6.4.6 (via vitest) in package-lock.json to resolve a critical vite dev-server CVE (SDK-8437). No runtime or customer-facing change.
+
+## 10.1.2
+
+### Patch Changes
+
+- f4c928a: - Fixed tests excluded by `mochaOpts.grep` being reported as skipped or failed when a hook failed during the run.
+
 ## 10.1.1
 
 ### Patch Changes

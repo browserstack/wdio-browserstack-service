@@ -49,7 +49,13 @@ import {
     STOP_BUILD_MAX_ATTEMPTS,
     STOP_BUILD_ATTEMPT_TIMEOUT_MS,
     STOP_BUILD_TOTAL_BUDGET_MS,
-    STOP_BUILD_BACKOFF_BASE_MS
+    STOP_BUILD_BACKOFF_BASE_MS,
+    BUILD_START_RETRY_STATUS_CODES,
+    BUILD_START_NEVER_SENT_ERROR_CODES,
+    BUILD_START_RETRY_DELAYS_MS,
+    BUILD_START_RETRY_JITTER,
+    BUILD_START_TOTAL_BUDGET_MS,
+    BUILD_START_ATTEMPT_MARGIN_MS
 } from './constants.js'
 import CrashReporter from './crash-reporter.js'
 import { BStackLogger } from './bstackLogger.js'
@@ -380,6 +386,74 @@ export const processLaunchBuildResponse = (response: LaunchResponse, options: Br
     processAccessibilityResponse(response, options)
 }
 
+// fetch rejects with a generic `TypeError: fetch failed`; the socket code is on its cause chain.
+const getNeverSentErrorCode = (error: unknown, depth = 5): string | undefined => {
+    const err = error as { code?: unknown, cause?: unknown } | null | undefined
+    if (!err || depth <= 0) {
+        return undefined
+    }
+    if (typeof err.code === 'string' && BUILD_START_NEVER_SENT_ERROR_CODES.includes(err.code)) {
+        return err.code
+    }
+    return getNeverSentErrorCode(err.cause, depth - 1)
+}
+
+const parseRetryAfterMs = (value?: string | null) => {
+    const trimmed = value?.trim()
+    if (!trimmed) {
+        return undefined
+    }
+    if (/^\d+$/.test(trimmed)) {
+        return Number(trimmed) * 1000
+    }
+    if (!/[a-z]/i.test(trimmed)) {
+        return undefined
+    }
+    const date = Date.parse(trimmed)
+    return Number.isNaN(date) ? undefined : Math.max(0, date - Date.now())
+}
+
+/**
+ * POST the build start, retrying only while no build can exist yet (see
+ * BUILD_START_RETRY_STATUS_CODES). Once retries run out, the last response is returned or
+ * the last error thrown, as a single attempt would.
+ */
+export async function fetchBuildStartWithRetry(url: string, init: RequestInit): Promise<Response> {
+    const startedAt = Date.now()
+    for (let attempt = 1; ; attempt++) {
+        let response: Response | undefined
+        let error: unknown
+        let reason: string | undefined
+        try {
+            response = await fetch(url, init)
+            if (!BUILD_START_RETRY_STATUS_CODES.includes(response.status)) {
+                return response
+            }
+            reason = `HTTP ${response.status}`
+        } catch (err) {
+            reason = getNeverSentErrorCode(err)
+            if (!reason) {
+                throw err
+            }
+            error = err
+        }
+
+        const baseDelay = BUILD_START_RETRY_DELAYS_MS[attempt - 1]
+        const retryAfterMs = parseRetryAfterMs(response?.headers?.get('retry-after'))
+        const waitMs = Math.round(retryAfterMs ?? baseDelay * (1 + (Math.random() * 2 - 1) * BUILD_START_RETRY_JITTER))
+        if (baseDelay === undefined || Date.now() + waitMs + BUILD_START_ATTEMPT_MARGIN_MS > startedAt + BUILD_START_TOTAL_BUDGET_MS) {
+            if (response) {
+                return response
+            }
+            throw error
+        }
+
+        await response?.body?.cancel().catch(() => {})
+        BStackLogger.warn(`[Start_Build] Attempt ${attempt} failed with ${reason}, retrying in ${waitMs}ms`)
+        await sleep(waitMs)
+    }
+}
+
 export const launchTestSession = PerformanceTester.measureWrapper(PERFORMANCE_SDK_EVENTS.TESTHUB_EVENTS.START, o11yErrorHandler(async function launchTestSession(options: BrowserstackConfig & Options.Testrunner, config: Options.Testrunner, bsConfig: UserConfig, bStackConfig: BrowserStackConfig, accessibilityAutomation?: boolean) {
     const launchBuildUsage = UsageStats.getInstance().launchBuildUsage
     launchBuildUsage.triggered()
@@ -445,7 +519,7 @@ export const launchTestSession = PerformanceTester.measureWrapper(PERFORMANCE_SD
             ...DEFAULT_REQUEST_CONFIG.headers,
             Authorization: `Basic ${encodedAuth}`,
         }
-        const response = await fetch(url, {
+        const response = await fetchBuildStartWithRetry(url, {
             method: 'POST',
             headers,
             body: JSON.stringify(data)
@@ -461,9 +535,13 @@ export const launchTestSession = PerformanceTester.measureWrapper(PERFORMANCE_SD
         if (jsonResponse.build_hashed_id) {
             process.env[BROWSERSTACK_TESTHUB_UUID] = jsonResponse.build_hashed_id
             TestOpsConfig.getInstance().buildHashedId = jsonResponse.build_hashed_id
-            BStackLogger.info(`Testhub started with id: ${TestOpsConfig.getInstance()?.buildHashedId}`)
         }
         processLaunchBuildResponse(jsonResponse, options)
+        // A user without Test Reporting & Analytics access still gets a build_hashed_id back; don't announce it as started.
+        const observabilityDenied = Boolean(options.testObservability) && !isTrue(process.env[BROWSERSTACK_OBSERVABILITY])
+        if (jsonResponse.build_hashed_id && !(observabilityDenied && !isTrue(process.env[BROWSERSTACK_ACCESSIBILITY]))) {
+            BStackLogger.info(`Testhub started with id: ${TestOpsConfig.getInstance()?.buildHashedId}`)
+        }
         launchBuildUsage.success()
         return jsonResponse
     } catch (error: unknown) {
@@ -599,6 +677,25 @@ export const setMobileA11yScriptTimeout = async (browser: WebdriverIO.Browser) =
 
 const EDGE_BROWSER_NAMES = ['edge', 'microsoftedge', 'msedge']
 
+// Matches the Node SDK's MINIMUM_SAFARI_VERSION.
+export const MIN_DESKTOP_SAFARI_VERSION = '18.4'
+
+const isVersionAtLeast = (version: string | number, minimum: string) => {
+    const parts = (v: string) => (String(v).match(/\d+(\.\d+)*/)?.[0] ?? '').split('.').map(Number)
+    const actual = parts(String(version))
+    if (Number.isNaN(actual[0])) {
+        return false
+    }
+    const min = parts(minimum)
+    for (let i = 0; i < min.length; i++) {
+        const a = actual[i] ?? 0
+        if (a !== min[i]) {
+            return a > min[i]
+        }
+    }
+    return true
+}
+
 const navigatedSessions = new Set<string>()
 
 /* Until a session's first url command the browser sits on its start page (data:, or Edge's https new tab, where the extension can't load), so there is nothing to scan. */
@@ -637,11 +734,19 @@ export const validateCapsWithA11y = (deviceName?: any, platformMeta?: { [key: st
 
         const browserName = platformMeta?.browser_name?.toLowerCase()
         const isEdge = EDGE_BROWSER_NAMES.includes(browserName)
-        if (browserName !== 'chrome' && !isEdge) {
-            BStackLogger.warn('Accessibility Automation will run only on Chrome and Edge browsers.')
+        const isSafari = browserName === 'safari'
+        if (browserName !== 'chrome' && !isEdge && !isSafari) {
+            BStackLogger.warn('Accessibility Automation will run only on Chrome, Edge and Safari browsers.')
             return false
         }
         const browserVersion = platformMeta?.browser_version
+        if (isSafari) {
+            if (!isUndefined(browserVersion) && !(browserVersion === 'latest' || isVersionAtLeast(browserVersion, MIN_DESKTOP_SAFARI_VERSION))) {
+                BStackLogger.warn(`Accessibility Automation will run only on Safari browser version ${MIN_DESKTOP_SAFARI_VERSION} or greater.`)
+                return false
+            }
+            return true
+        }
         if (isEdge) {
             if (!isUndefined(browserVersion) && !(browserVersion === 'latest' || parseFloat(browserVersion + '') >= 100)) {
                 BStackLogger.warn('Accessibility Automation will run only on Edge browser version 100 or greater.')
@@ -1872,7 +1977,9 @@ export async function uploadLogs(user: string | undefined, key: string | undefin
                 file: tarPath,
                 cwd: tmpDir,
                 portable: true,
-                noDirRecurse: true
+                noDirRecurse: true,
+                // tar 8 downgrades an unreadable entry to a warning and ships the archive without it
+                strict: true
             },
             copiedFileNames
         )

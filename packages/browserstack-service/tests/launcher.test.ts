@@ -177,6 +177,44 @@ describe('onPrepare', () => {
         expect(setupPercySpy).toHaveBeenCalledTimes(1)
     })
 
+    describe('accessibility extension on non-BrowserStack infra', () => {
+        const localConfig = { ...config, hostname: 'localhost' }
+
+        beforeEach(() => {
+            process.env.BSTACK_A11Y_JWT = 'a11y-jwt'
+        })
+
+        afterEach(() => {
+            delete process.env.BSTACK_A11Y_JWT
+        })
+
+        it('leaves the extension to the CLI when the CLI is running', async () => {
+            const isRunningSpy = vi.spyOn(BrowserstackCLI.getInstance(), 'isRunning').mockReturnValue(true)
+            const service = new BrowserstackLauncher({ testObservability: false, accessibility: true } as any, caps, localConfig)
+            const updateCapsSpy = vi.spyOn(service, '_updateObjectTypeCaps')
+            try {
+                await service.onPrepare(localConfig, caps)
+            } finally {
+                isRunningSpy.mockRestore()
+            }
+
+            expect(updateCapsSpy).not.toHaveBeenCalledWith(expect.anything(), 'goog:chromeOptions', expect.anything())
+        })
+
+        it('adds the extension when the CLI is not running', async () => {
+            const isRunningSpy = vi.spyOn(BrowserstackCLI.getInstance(), 'isRunning').mockReturnValue(false)
+            const service = new BrowserstackLauncher({ testObservability: false, accessibility: true } as any, caps, localConfig)
+            const updateCapsSpy = vi.spyOn(service, '_updateObjectTypeCaps')
+            try {
+                await service.onPrepare(localConfig, caps)
+            } finally {
+                isRunningSpy.mockRestore()
+            }
+
+            expect(updateCapsSpy).toHaveBeenCalledWith(caps, 'goog:chromeOptions', expect.anything())
+        })
+    })
+
     describe('server config from the CLI', () => {
         const mochaConfig = () => ({ user: 'foobaruser', key: '12345', framework: 'mocha', maxInstances: 10, capabilities: [] }) as any
         const twoCaps = () => [
@@ -870,6 +908,36 @@ describe('onComplete', () => {
         ;(service as any).browserStackConfig.testObservability.buildStopped = false
         await service.onComplete()
         expect((service as any).browserStackConfig.testObservability.buildStopped).toBe(true)
+    })
+
+    it('prints the build link when test reporting is enabled', async () => {
+        vi.spyOn(BrowserstackCLI.getInstance(), 'isRunning').mockReturnValue(false)
+        vi.spyOn(utils, 'stopBuildUpstream').mockResolvedValue({ status: 'success', message: '' } as any)
+        process.env.BROWSERSTACK_OBSERVABILITY = 'true'
+        process.env[BROWSERSTACK_TESTHUB_UUID] = 'build123'
+        const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+
+        const service = new BrowserstackLauncher({} as any, [{}] as any, {} as any)
+        await service.onComplete()
+        expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('https://automation.browserstack.com/builds/build123'))
+
+        delete process.env.BROWSERSTACK_OBSERVABILITY
+        delete process.env[BROWSERSTACK_TESTHUB_UUID]
+    })
+
+    it('does not print the build link when the build start denied test reporting', async () => {
+        vi.spyOn(BrowserstackCLI.getInstance(), 'isRunning').mockReturnValue(false)
+        vi.spyOn(utils, 'stopBuildUpstream').mockResolvedValue({ status: 'error', message: '' } as any)
+        process.env.BROWSERSTACK_OBSERVABILITY = 'false'
+        process.env[BROWSERSTACK_TESTHUB_UUID] = 'build123'
+        const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+
+        const service = new BrowserstackLauncher({} as any, [{}] as any, {} as any)
+        await service.onComplete()
+        expect(logSpy).not.toHaveBeenCalledWith(expect.stringContaining('/builds/build123'))
+
+        delete process.env.BROWSERSTACK_OBSERVABILITY
+        delete process.env[BROWSERSTACK_TESTHUB_UUID]
     })
 
     it('leaves buildStopped false when the direct-HTTP stop fails', async () => {
