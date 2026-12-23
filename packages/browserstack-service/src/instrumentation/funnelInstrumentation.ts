@@ -29,6 +29,7 @@ import APIUtils from '../cli/apiUtils.js'
 import PerformanceTester from './performance/performance-tester.js'
 import { EVENTS } from './performance/constants.js'
 import { formatCreatedDay } from './createdDay.js'
+import * as RunContext from '../cli/runContext.js'
 
 async function fireFunnelTestEvent(eventType: string, config: BrowserStackConfig, isCLIEnabled = false) {
     if (!config.userName || !config.accessKey) {
@@ -187,6 +188,7 @@ function buildEventData(eventType: string, config: BrowserStackConfig, isCLIEnab
         if (config.killSignal) {
             eventProperties.finishedMetadata = { reason: 'user_killed', signal: config.killSignal }
         }
+        Object.assign(eventProperties, RunContext.endProperties())
     }
 
     return {
