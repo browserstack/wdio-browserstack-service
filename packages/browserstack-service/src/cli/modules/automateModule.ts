@@ -37,6 +37,8 @@ export default class AutomateModule extends BaseModule {
     // this module, so importing it back would close an ESM cycle.
     private serviceOptions: Record<string, any>
     private sessionMap: Map<string, SessionData> = new Map()
+    // Sessions replaced by a reload before any test was known (e.g. in a before hook); the next test names them.
+    private unnamedSessionIds: Set<string> = new Set()
 
     static readonly MODULE_NAME = 'AutomateModule'
     /**
@@ -122,6 +124,51 @@ export default class AutomateModule extends BaseModule {
         }
 
         TestFramework.setState(instace, TestFrameworkConstants.KEY_AUTOMATE_SESSION_NAME, name)
+
+        for (const unnamedSessionId of this.unnamedSessionIds) {
+            const unnamedSession = this.sessionMap.get(unnamedSessionId)
+            if (unnamedSession && !unnamedSession.lastTestName) {
+                unnamedSession.lastTestName = name
+            }
+        }
+        this.unnamedSessionIds.clear()
+    }
+
+    /**
+     * Called from service.onReload once KEY_FRAMEWORK_SESSION_ID points at the new session.
+     * A session is otherwise registered only when a test starts on it, so a session created and
+     * replaced in between (two reloads in one test, a reload in a hook) was never named, and one
+     * created in `after()` was never status-marked. Both sessions take the running test's name;
+     * with no test known yet (a reload in a before hook), the next test's. onAfterExecute applies them.
+     */
+    onSessionReload(oldSessionId: string, newSessionId: string) {
+        try {
+            const autoInstance = AutomationFramework.getTrackedInstance()
+            if (!autoInstance || !isBrowserstackSession(AutomationFramework.getDriver(autoInstance) as WebdriverIO.Browser)) {
+                return
+            }
+            const testContextOptions = this.config.testContextOptions as TestContextOptions
+            const instance = TestFramework.getTrackedInstance() as TestFrameworkInstance | undefined
+            const testName = !testContextOptions.skipSessionName && instance
+                ? (TestFramework.getState(instance, TestFrameworkConstants.KEY_AUTOMATE_SESSION_NAME) as string | undefined) ?? ''
+                : ''
+
+            for (const sessionId of [oldSessionId, newSessionId]) {
+                if (!sessionId) {
+                    continue
+                }
+                const sessionData = this.sessionMap.get(sessionId) ?? { lastTestName: '', testResults: new Map(), scenariosRan: 0 }
+                if (!sessionData.lastTestName) {
+                    sessionData.lastTestName = testName
+                }
+                this.sessionMap.set(sessionId, sessionData)
+                if (!sessionData.lastTestName && !testContextOptions.skipSessionName) {
+                    this.unnamedSessionIds.add(sessionId)
+                }
+            }
+        } catch (error) {
+            this.logger.debug(`onSessionReload: failed to register reloaded sessions: ${error}`)
+        }
     }
 
     async onAfterTest(args: Record<string, unknown>) {
