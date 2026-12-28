@@ -4,7 +4,7 @@ import type { SuiteStats, TestStats, RunnerStats, HookStats } from '@wdio/report
 import WDIOReporter from '@wdio/reporter'
 import type { Options, Frameworks } from '@wdio/types'
 import { BrowserstackCLI } from './cli/index.js'
-import { enqueueReport, queueUnstartedFailure, reportSkippedTest, resolveSpecFile } from './cli/skipReporter.js'
+import { enqueueReport, isExcludedByGrep, queueUnstartedFailure, reportSkippedTest, resolveSpecFile } from './cli/skipReporter.js'
 import { TestFrameworkState } from './cli/states/testFrameworkState.js'
 import { HookState } from './cli/states/hookState.js'
 import * as url from 'node:url'
@@ -185,7 +185,8 @@ class _TestReporter extends WDIOReporter {
         // failed first), nothing has started it and the finish below has nothing to attach to.
         // Hold it; service.after() reports it with a start unless it was started or reported by then.
         let parentChain: { title: string, parent: unknown } | null = null
-        for (const title of this.suiteTitlesOfBlockedTest(stats)) {
+        const suiteTitles = this.suiteTitlesOfBlockedTest(stats)
+        for (const title of suiteTitles) {
             parentChain = { title, parent: parentChain }
         }
         const unstarted = {
@@ -196,7 +197,9 @@ class _TestReporter extends WDIOReporter {
             file: resolveSpecFile(stats.file, this._runnerSpec),
             ...(parentChain ? { ctx: { test: { parent: parentChain } } } : {})
         } as unknown as Frameworks.Test
-        queueUnstartedFailure(framework, `${stats.parent} - ${stats.title}`, unstarted, result, stats.parent || this._suites.at(-1)?.title)
+        if (!this.isBlockedTestExcludedByGrep([...suiteTitles, stats.title])) {
+            queueUnstartedFailure(framework, `${stats.parent} - ${stats.title}`, unstarted, result, stats.parent || this._suites.at(-1)?.title)
+        }
 
         // pin now, in mocha's `fail` event: the queued report can run after mocha starts the next test
         framework.pinFailedAttempt(test)
@@ -301,6 +304,16 @@ class _TestReporter extends WDIOReporter {
         }
         this._knownSuiteTitles.add(parent)
         return [...open, ...between, parent]
+    }
+
+    /**
+     * mocha also fails the tests `mochaOpts.grep` left out. It matches grep on titles joined by spaces,
+     * while a suite title here can still hold several describes joined by dots, so try both forms and
+     * exclude only when neither is selected: a selected test must never go unreported.
+     */
+    private isBlockedTestExcludedByGrep(titles: string[]): boolean {
+        const joined = titles.join(' ')
+        return [joined, joined.replaceAll('.', ' ')].every((title) => isExcludedByGrep({ fullTitle: () => title }))
     }
 
     private splitIntoKnownSuiteTitles(dotted: string): string[] {
