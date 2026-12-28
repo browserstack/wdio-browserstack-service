@@ -14,6 +14,7 @@ import WdioCucumberTestFramework from '../src/cli/frameworks/wdioCucumberTestFra
 import WdioMochaTestFramework from '../src/cli/frameworks/wdioMochaTestFramework.js'
 import { TestFrameworkState } from '../src/cli/states/testFrameworkState.js'
 import { HookState } from '../src/cli/states/hookState.js'
+import { isExcludedByGrep, setMochaGrep } from '../src/cli/skipReporter.js'
 import TestFramework from '../src/cli/frameworks/testFramework.js'
 import { TestFrameworkConstants } from '../src/cli/frameworks/constants/testFrameworkConstants.js'
 import AutomationFramework from '../src/cli/frameworks/automationFramework.js'
@@ -89,6 +90,17 @@ beforeEach(() => {
 it('should initialize correctly', () => {
     service = new BrowserstackService({} as any, [] as any, {} as any)
     expect(service['_failReasons']).toEqual([])
+})
+
+describe('mochaOpts grep', () => {
+    afterEach(() => {
+        setMochaGrep(undefined)
+    })
+
+    it.each([['mocha', true], ['jasmine', false]])('is registered with the skip reporter for mocha only: %s', (framework, excluded) => {
+        new BrowserstackService({} as any, [] as any, { user: 'foo', key: 'bar', framework, mochaOpts: { fgrep: 'selected' } } as any)
+        expect(isExcludedByGrep({ fullTitle: () => 'suite other' })).toBe(excluded)
+    })
 })
 
 describe('onReload()', () => {
