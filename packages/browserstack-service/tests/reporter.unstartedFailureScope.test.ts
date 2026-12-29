@@ -198,6 +198,30 @@ describe('tests left out by mocha grep behind a failed hook', () => {
         expect(await reportedStarts(open, [[...describes, title], [...describes, 'left out']])).toEqual([title])
     })
 
+    it('reports a selected test when an unopened describe starts with the title of an earlier one', async () => {
+        setMochaGrep({ grep: /^G9 (upload v1 one|upload v1\.2 Leaf G9 picked)$/ })
+        expect(await reportedStarts(['G9'], [
+            ['G9', 'upload v1', 'one'],
+            ['G9', 'upload v1.2', 'Leaf', 'G9 picked'],
+            ['G9', 'upload v1.2', 'Leaf', 'G9 left out']
+        ])).toEqual(['one', 'G9 picked'])
+    })
+
+    it('reports a selected test when an unopened describe ends with a dot', async () => {
+        setMochaGrep({ grep: /^G11 (Page\. one|Page\. Leaf G11 picked)$/ })
+        expect(await reportedStarts(['G11'], [
+            ['G11', 'Page.', 'one'],
+            ['G11', 'Page.', 'Leaf', 'G11 picked'],
+            ['G11', 'Page.', 'Leaf', 'G11 left out']
+        ])).toEqual(['one', 'G11 picked'])
+    })
+
+    it('reports the test when unopened describes hold too many dots to tell apart', async () => {
+        setMochaGrep({ grep: /nothing matches this/ })
+        const dotted = Array.from({ length: 30 }, (_, i) => i).join('.')
+        expect(await reportedStarts(['G10'], [['G10', dotted, 'Leaf', 'G10 many dots']])).toEqual(['G10 many dots'])
+    })
+
     it('reports every blocked test without a grep', async () => {
         expect(await reportedStarts(['G5'], [['G5', 'one'], ['G5', 'two']])).toEqual(['one', 'two'])
     })

@@ -31,6 +31,9 @@ import { BStackLogger } from './bstackLogger.js'
 import type { Capabilities } from '@wdio/types'
 import Listener from './testOps/listener.js'
 
+/** the readings double with every dot */
+const MAX_AMBIGUOUS_DOTS = 10
+
 class _TestReporter extends WDIOReporter {
     private _capabilities: WebdriverIO.Capabilities = {}
     private _config?: BrowserstackConfig & Options.Testrunner
@@ -197,7 +200,7 @@ class _TestReporter extends WDIOReporter {
             file: resolveSpecFile(stats.file, this._runnerSpec),
             ...(parentChain ? { ctx: { test: { parent: parentChain } } } : {})
         } as unknown as Frameworks.Test
-        if (!this.isBlockedTestExcludedByGrep(suiteTitles, stats.title)) {
+        if (!this.isBlockedTestExcludedByGrep(suiteTitles, stats)) {
             queueUnstartedFailure(framework, `${stats.parent} - ${stats.title}`, unstarted, result, stats.parent || this._suites.at(-1)?.title)
         }
 
@@ -296,35 +299,43 @@ class _TestReporter extends WDIOReporter {
         if (!fullTitle && open.at(-1) === parent) {
             return open
         }
-        const prefix = open.length > 0 ? `${open.join('.')}.` : ''
-        const tail = `${parent}.${stats.title}`
-        let between: string[] = []
-        if (fullTitle.startsWith(prefix) && fullTitle.endsWith(tail) && fullTitle.length >= prefix.length + tail.length) {
-            between = this.splitIntoKnownSuiteTitles(fullTitle.slice(prefix.length, fullTitle.length - tail.length).replace(/\.$/, ''))
-        }
+        const between = this.splitIntoKnownSuiteTitles(this.dottedTitlesAbove(parent, stats))
         this._knownSuiteTitles.add(parent)
         return [...open, ...between, parent]
     }
 
+    /** the titles between the open suites and `parent`, still joined by dots */
+    private dottedTitlesAbove(parent: string, stats: { title: string, fullTitle?: string }): string {
+        const fullTitle = stats.fullTitle || ''
+        const prefix = this._suites.map((s) => `${s.title}.`).join('')
+        const tail = `${parent}.${stats.title}`
+        if (!fullTitle.startsWith(prefix) || !fullTitle.endsWith(tail) || fullTitle.length < prefix.length + tail.length) {
+            return ''
+        }
+        return fullTitle.slice(prefix.length, fullTitle.length - tail.length).replace(/\.$/, '')
+    }
+
     /**
      * mocha also fails the tests `mochaOpts.grep` left out. It matches grep on titles joined by spaces.
-     * The open suites, the test's own describe and its title are exact, but an entry between them can
-     * hold several describes joined by dots, where a dot may also belong to a title. Try every reading
-     * of those dots and exclude only when none is selected: a selected test must never go unreported.
+     * The open suites, the test's own describe and its title are exact; the describes between them come
+     * from a dot-joined string, where a dot may also belong to a title. Try every reading of those dots
+     * and exclude only when none is selected: a selected test must never go unreported.
      */
-    private isBlockedTestExcludedByGrep(suiteTitles: string[], testTitle: string): boolean {
-        let candidates = ['']
-        const append = (separators: string[], text: string) => {
-            candidates = candidates.flatMap((prefix) => separators.map((separator) => prefix ? `${prefix}${separator}${text}` : text))
+    private isBlockedTestExcludedByGrep(suiteTitles: string[], stats: { title: string, fullTitle?: string }): boolean {
+        const open = suiteTitles.slice(0, this._suites.length)
+        const own = suiteTitles.slice(this._suites.length).slice(-1)
+        const [first, ...rest] = (own.length > 0 ? this.dottedTitlesAbove(own[0], stats) : '').split('.')
+        if (rest.length > MAX_AMBIGUOUS_DOTS) {
+            return false
         }
-        suiteTitles.forEach((title, index) => {
-            const isInferred = index >= this._suites.length && index < suiteTitles.length - 1
-            const [first, ...rest] = isInferred ? title.split('.') : [title]
-            append([' '], first)
-            rest.forEach((part) => append(['.', ' '], part))
+        let readings = [first]
+        for (const part of rest) {
+            readings = readings.flatMap((reading) => [`${reading}.${part}`, `${reading} ${part}`])
+        }
+        return readings.every((reading) => {
+            const fullTitle = [...open, ...(reading ? [reading] : []), ...own, stats.title].join(' ')
+            return isExcludedByGrep({ fullTitle: () => fullTitle })
         })
-        append([' '], testTitle)
-        return candidates.every((title) => isExcludedByGrep({ fullTitle: () => title }))
     }
 
     private splitIntoKnownSuiteTitles(dotted: string): string[] {
