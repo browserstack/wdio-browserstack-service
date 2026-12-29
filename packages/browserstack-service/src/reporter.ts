@@ -197,7 +197,7 @@ class _TestReporter extends WDIOReporter {
             file: resolveSpecFile(stats.file, this._runnerSpec),
             ...(parentChain ? { ctx: { test: { parent: parentChain } } } : {})
         } as unknown as Frameworks.Test
-        if (!this.isBlockedTestExcludedByGrep([...suiteTitles, stats.title])) {
+        if (!this.isBlockedTestExcludedByGrep(suiteTitles, stats.title)) {
             queueUnstartedFailure(framework, `${stats.parent} - ${stats.title}`, unstarted, result, stats.parent || this._suites.at(-1)?.title)
         }
 
@@ -307,13 +307,24 @@ class _TestReporter extends WDIOReporter {
     }
 
     /**
-     * mocha also fails the tests `mochaOpts.grep` left out. It matches grep on titles joined by spaces,
-     * while a suite title here can still hold several describes joined by dots, so try both forms and
-     * exclude only when neither is selected: a selected test must never go unreported.
+     * mocha also fails the tests `mochaOpts.grep` left out. It matches grep on titles joined by spaces.
+     * The open suites, the test's own describe and its title are exact, but an entry between them can
+     * hold several describes joined by dots, where a dot may also belong to a title. Try every reading
+     * of those dots and exclude only when none is selected: a selected test must never go unreported.
      */
-    private isBlockedTestExcludedByGrep(titles: string[]): boolean {
-        const joined = titles.join(' ')
-        return [joined, joined.replaceAll('.', ' ')].every((title) => isExcludedByGrep({ fullTitle: () => title }))
+    private isBlockedTestExcludedByGrep(suiteTitles: string[], testTitle: string): boolean {
+        let candidates = ['']
+        const append = (separators: string[], text: string) => {
+            candidates = candidates.flatMap((prefix) => separators.map((separator) => prefix ? `${prefix}${separator}${text}` : text))
+        }
+        suiteTitles.forEach((title, index) => {
+            const isInferred = index >= this._suites.length && index < suiteTitles.length - 1
+            const [first, ...rest] = isInferred ? title.split('.') : [title]
+            append([' '], first)
+            rest.forEach((part) => append(['.', ' '], part))
+        })
+        append([' '], testTitle)
+        return candidates.every((title) => isExcludedByGrep({ fullTitle: () => title }))
     }
 
     private splitIntoKnownSuiteTitles(dotted: string): string[] {

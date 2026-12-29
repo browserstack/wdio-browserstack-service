@@ -189,6 +189,15 @@ describe('tests left out by mocha grep behind a failed hook', () => {
         expect(await reportedStarts(['G4'], [['G4', 'Mid', 'Inner', 'Leaf', 'picked'], ['G4', 'Mid', 'Inner', 'Leaf', 'left out']])).toEqual(['picked'])
     })
 
+    it.each([
+        ['the test title', ['G6'], ['G6', 'Mid', 'Inner', 'Leaf'], 'loads v1.2', /^G6 Mid Inner Leaf loads v1\.2$/],
+        ['an open describe', ['G7 v1.2'], ['G7 v1.2', 'Mid', 'Inner', 'Leaf'], 'G7 picked', /^G7 v1\.2 Mid Inner Leaf G7 picked$/],
+        ['a describe mocha never opened', ['G8'], ['G8', 'Mid v1.2', 'Inner', 'Leaf'], 'G8 picked', /^G8 Mid v1\.2 Inner Leaf G8 picked$/]
+    ])('reports a selected test when %s contains a dot', async (_where, open, describes, title, grep) => {
+        setMochaGrep({ grep })
+        expect(await reportedStarts(open, [[...describes, title], [...describes, 'left out']])).toEqual([title])
+    })
+
     it('reports every blocked test without a grep', async () => {
         expect(await reportedStarts(['G5'], [['G5', 'one'], ['G5', 'two']])).toEqual(['one', 'two'])
     })
