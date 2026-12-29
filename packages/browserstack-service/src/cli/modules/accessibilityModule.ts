@@ -314,54 +314,53 @@ export default class AccessibilityModule extends BaseModule {
 
     private async commandWrapper(command: Command, originFunction: Function, ...args: unknown[]) {
         try {
-            const autoInstance: AutomationFrameworkInstance = AutomationFramework.getTrackedInstance()
-            const sessionId = AutomationFramework.getState(autoInstance, AutomationFrameworkConstants.KEY_FRAMEWORK_SESSION_ID)
-            // Recorded before the gate check, so a first url issued while scanning is off still counts.
-            // App sessions start on the app's own screen, not a browser start page, so they keep that scan.
-            const firstNavigation = !this.isAppAccessibility && isFirstNavigation(sessionId as string | undefined, command.name)
-            const beforeFirstMobileNavigation = isBeforeFirstMobileNavigation(command.name)
-            // Check if accessibility is still enabled for this session
-            if (sessionId && this.accessibilityMap.get(sessionId)) {
-                const browser = AutomationFramework.getDriver(autoInstance) as WebdriverIO.Browser
-
-                // The gate now outlives the last test, so a command issued once the session has
-                // been deleted (afterSession) would reach the scan and fail with "A sessionId is
-                // required for this command" — an error log where there used to be silence. The
-                // driver is the only thing that knows: no sessionId, no session.
-                if (!browser?.sessionId) {
-                    this.logger.debug('Skipping accessibility scan: the session has ended')
-                    return await originFunction(...args)
-                }
-
-                // Perform accessibility scan before command if script is available
-                if (beforeFirstMobileNavigation) {
-                    this.logger.debug(`Skipping accessibility scan before the test's first navigation (${command.name})`)
-                } else if (
-                    (!command.name.includes('execute') ||
-                    !this.shouldPatchExecuteScript(args.length ? args[0] as string : null)) &&
-                    !firstNavigation
-                ) {
-                    try {
-                        // Parentless only before the framework has started anything: no hook run
-                        // and no test seen yet. The wrapper never knows which hook it is in, and
-                        // does not need to.
-                        await this.performScanCli(browser, command.name, this.currentHookRunUuid, this.hasNoParent)
-                        this.logger.debug(`Accessibility scan performed after ${command.name} command`)
-                    } catch (scanError) {
-                        this.logger.debug(`Error performing accessibility scan after ${command.name}: ${scanError}`)
-                    }
-                }
-            }
-
-            // Execute the original command
-            const result = await originFunction(...args)
-
-            return result
-
+            await this.scanBeforeCommand(command, args)
         } catch (error) {
             this.logger.error(`Error in commandWrapper for ${command.name}: ${error}`)
-            // Still execute the original command even if accessibility scan fails
-            return await originFunction(...args)
+        }
+
+        // Outside the try: a failing user command must reach the test, not run a second time.
+        return originFunction(...args)
+    }
+
+    private async scanBeforeCommand(command: Command, args: unknown[]) {
+        const autoInstance: AutomationFrameworkInstance = AutomationFramework.getTrackedInstance()
+        const sessionId = AutomationFramework.getState(autoInstance, AutomationFrameworkConstants.KEY_FRAMEWORK_SESSION_ID)
+        // Recorded before the gate check, so a first url issued while scanning is off still counts.
+        // App sessions start on the app's own screen, not a browser start page, so they keep that scan.
+        const firstNavigation = !this.isAppAccessibility && isFirstNavigation(sessionId as string | undefined, command.name)
+        const beforeFirstMobileNavigation = isBeforeFirstMobileNavigation(command.name)
+        // Check if accessibility is still enabled for this session
+        if (sessionId && this.accessibilityMap.get(sessionId)) {
+            const browser = AutomationFramework.getDriver(autoInstance) as WebdriverIO.Browser
+
+            // The gate now outlives the last test, so a command issued once the session has
+            // been deleted (afterSession) would reach the scan and fail with "A sessionId is
+            // required for this command" — an error log where there used to be silence. The
+            // driver is the only thing that knows: no sessionId, no session.
+            if (!browser?.sessionId) {
+                this.logger.debug('Skipping accessibility scan: the session has ended')
+                return
+            }
+
+            // Perform accessibility scan before command if script is available
+            if (beforeFirstMobileNavigation) {
+                this.logger.debug(`Skipping accessibility scan before the test's first navigation (${command.name})`)
+            } else if (
+                (!command.name.includes('execute') ||
+                !this.shouldPatchExecuteScript(args.length ? args[0] as string : null)) &&
+                !firstNavigation
+            ) {
+                try {
+                    // Parentless only before the framework has started anything: no hook run
+                    // and no test seen yet. The wrapper never knows which hook it is in, and
+                    // does not need to.
+                    await this.performScanCli(browser, command.name, this.currentHookRunUuid, this.hasNoParent)
+                    this.logger.debug(`Accessibility scan performed after ${command.name} command`)
+                } catch (scanError) {
+                    this.logger.debug(`Error performing accessibility scan after ${command.name}: ${scanError}`)
+                }
+            }
         }
     }
 
