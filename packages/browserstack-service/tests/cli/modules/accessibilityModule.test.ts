@@ -422,6 +422,28 @@ describe('AccessibilityModule', () => {
 
             expect(accessibilityModule.accessibilityMap.get(12345)).toBe(true)
         })
+
+        it('should not set up or run a scan for a test that never ran', async () => {
+            accessibilityModule.accessibility = true
+            accessibilityModule.autoScanning = true
+            accessibilityModule.config = { accessibilityOptions: {} }
+            const state: Record<string, unknown> = {}
+            vi.mocked(TestFramework.setState).mockImplementation((_instance: unknown, key: string, value: unknown) => {
+                state[key] = value
+            })
+            mockTestInstance.getData.mockImplementation((key: string) => state[key])
+            vi.spyOn(accessibilityModule as any, 'getDriverExecuteParams').mockResolvedValue({})
+            const sendTestStopEvent = vi.spyOn(accessibilityModule as any, 'sendTestStopEvent').mockResolvedValue(undefined)
+
+            await accessibilityModule.onBeforeTest({ suiteTitle: 'Login', test: { title: 'logs in' } })
+            await accessibilityModule.onAfterTest()
+            expect(sendTestStopEvent).toHaveBeenCalledTimes(1)
+
+            await accessibilityModule.onBeforeTest({ suiteTitle: 'Login', test: { title: 'logs in' }, neverRan: true })
+            await accessibilityModule.onAfterTest()
+            expect(sendTestStopEvent).toHaveBeenCalledTimes(1)
+            expect(accessibilityModule.accessibilityMap.has(12345)).toBe(false)
+        })
     })
 
     describe('onAfterTest', () => {

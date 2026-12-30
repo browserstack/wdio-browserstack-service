@@ -249,6 +249,10 @@ export default class AccessibilityModule extends BaseModule {
 
     async onBeforeTest(args: any) {
         try {
+            // No scan metadata, so onAfterTest does not scan and save the open page against this test.
+            if (args.neverRan === true) {
+                return
+            }
 
             this.logger.debug('Accessibility before test hook. Starting accessibility scan for this test case.')
             const suiteTitle = args.suiteTitle || ''
