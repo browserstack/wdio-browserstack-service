@@ -303,3 +303,16 @@ describe('EventDispatcher', () => {
         })
     })
 })
+
+describe('EventDispatcher (real class)', () => {
+    it('should run a prepended observer before those already registered', async () => {
+        const { eventDispatcher: realDispatcher } = await vi.importActual<typeof import('../../src/cli/eventDispatcher.js')>('../../src/cli/eventDispatcher.js')
+        const callOrder: string[] = []
+
+        realDispatcher.registerObserver('prependTest', () => callOrder.push('registered'))
+        realDispatcher.registerObserver('prependTest', () => callOrder.push('prepended'), true)
+        await realDispatcher.notifyObserver('prependTest', {})
+
+        expect(callOrder).toEqual(['prepended', 'registered'])
+    })
+})

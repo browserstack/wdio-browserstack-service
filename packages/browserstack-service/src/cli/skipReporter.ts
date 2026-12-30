@@ -46,7 +46,7 @@ export function reportSkippedTest(framework: TestFramework, identifier: string, 
         // LOG_REPORT/POST is what loads the result into the instance (loadTestResult is
         // gated on it, not on TEST/POST) — same sequence afterTest uses
         await framework.trackEvent(TestFrameworkState.INIT_TEST, HookState.PRE, { test })
-        await framework.trackEvent(TestFrameworkState.TEST, HookState.PRE, { test, suiteTitle })
+        await framework.trackEvent(TestFrameworkState.TEST, HookState.PRE, { test, suiteTitle, neverRan: true })
         await framework.trackEvent(TestFrameworkState.LOG_REPORT, HookState.POST, { test, result })
         await framework.trackEvent(TestFrameworkState.TEST, HookState.POST, { test, result, suiteTitle })
     }).catch((err: unknown) => {

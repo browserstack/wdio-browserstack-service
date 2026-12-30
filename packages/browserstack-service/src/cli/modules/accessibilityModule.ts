@@ -238,7 +238,8 @@ export default class AccessibilityModule extends BaseModule {
             const suiteTitle = (typeof args.suiteTitle === 'string' ? args.suiteTitle : '') || ''
             const test = (args.test && typeof args.test === 'object' ? args.test as { title?: string } : {}) || {}
             const world = args.world as { [key: string]: unknown } | undefined
-            const inScope = Boolean(this.accessibility &&
+            // Never ran, so never scanned: not an accessibility test whatever its tags (as the cucumber cascade).
+            const inScope = args.neverRan !== true && Boolean(this.accessibility &&
                 shouldScanTestForAccessibility(suiteTitle, test.title || '', this.config.accessibilityOptions as Record<string, string> | undefined, world, Boolean(world)))
             TestFramework.setState(testInstance, TestFrameworkConstants.KEY_TEST_ACCESSIBILITY, inScope)
         } catch (error) {
