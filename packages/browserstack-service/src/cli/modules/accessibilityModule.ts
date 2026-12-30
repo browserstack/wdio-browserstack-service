@@ -399,6 +399,11 @@ export default class AccessibilityModule extends BaseModule {
 
     async onBeforeTest(args: Record<string, unknown>) {
         try {
+            // Nothing to scan or save, and the gate must stay as the last test or hook left it.
+            if (args.neverRan === true) {
+                return
+            }
+
             this.logger.debug('Accessibility before test hook. Starting accessibility scan for this test case.')
             const test = (args.test && typeof args.test === 'object' ? args.test as { title?: string } : {}) || {}
 
