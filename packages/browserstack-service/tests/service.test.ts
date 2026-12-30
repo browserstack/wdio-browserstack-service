@@ -16,6 +16,8 @@ import { TestFrameworkState } from '../src/cli/states/testFrameworkState.js'
 import { HookState } from '../src/cli/states/hookState.js'
 import TestFramework from '../src/cli/frameworks/testFramework.js'
 import { TestFrameworkConstants } from '../src/cli/frameworks/constants/testFrameworkConstants.js'
+import AutomationFramework from '../src/cli/frameworks/automationFramework.js'
+import { AutomationFrameworkConstants } from '../src/cli/frameworks/constants/automationFrameworkConstants.js'
 
 const jasmineSuiteTitle = 'Jasmine__TopLevel__Suite'
 const sessionBaseUrl = 'https://api.browserstack.com/automate/sessions'
@@ -144,6 +146,39 @@ describe('onReload()', () => {
             status: 'passed',
         })
         expect(service['_suiteTitle']).toEqual('my suite title')
+    })
+
+    it('should update framework session id on tracked instance when CLI is running', async () => {
+        const getInstanceSpy = vi.spyOn(BrowserstackCLI, 'getInstance').mockReturnValue({ isRunning: () => true } as any)
+        const trackedInstance = {} as any
+        const getTrackedInstanceSpy = vi.spyOn(AutomationFramework, 'getTrackedInstance').mockReturnValue(trackedInstance)
+        const setStateSpy = vi.spyOn(AutomationFramework, 'setState').mockImplementation(() => {})
+        const updateSpy = vi.spyOn(service, '_update').mockResolvedValue(undefined as any)
+        const printSpy = vi.spyOn(service, '_printSessionURL').mockResolvedValue(undefined as any)
+        service['_browser'] = browser
+
+        await service.onReload('1', '2')
+        expect(setStateSpy).toHaveBeenCalledWith(trackedInstance, AutomationFrameworkConstants.KEY_FRAMEWORK_SESSION_ID, '2')
+
+        getInstanceSpy.mockRestore()
+        getTrackedInstanceSpy.mockRestore()
+        setStateSpy.mockRestore()
+        updateSpy.mockRestore()
+        printSpy.mockRestore()
+    })
+
+    it('should not update framework session id when CLI is not running', async () => {
+        const setStateSpy = vi.spyOn(AutomationFramework, 'setState').mockImplementation(() => {})
+        const updateSpy = vi.spyOn(service, '_update').mockResolvedValue(undefined as any)
+        const printSpy = vi.spyOn(service, '_printSessionURL').mockResolvedValue(undefined as any)
+        service['_browser'] = browser
+
+        await service.onReload('1', '2')
+        expect(setStateSpy).not.toHaveBeenCalled()
+
+        setStateSpy.mockRestore()
+        updateSpy.mockRestore()
+        printSpy.mockRestore()
     })
 })
 
@@ -875,6 +910,68 @@ describe('beforeTest', () => {
                     username: 'foo',
                     password: 'bar'
                 }
+            )
+        })
+    })
+
+    describe('Jasmine framework', () => {
+        const nameUpdate = (name: string) => [
+            `${sessionBaseUrl}/${sessionId}.json`,
+            { json: { name }, username: 'foo', password: 'bar' }
+        ]
+
+        beforeEach(() => {
+            service['_config'].framework = 'jasmine'
+        })
+
+        afterEach(() => {
+            delete (globalThis as any).jasmine
+        })
+
+        it('names the session after the suite when no sessionName capability is set', async () => {
+            await service.before(service['_config'] as any, [], browser)
+            await service.beforeSuite({ title: jasmineSuiteTitle } as any)
+            await service.beforeTest({ fullName: 'foo bar baz', description: 'baz' } as any)
+            expect(got.put).toBeCalledWith(...nameUpdate('foo bar'))
+        })
+
+        it('keeps the sessionName capability over the suite title', async () => {
+            service['_caps'] = { 'bstack:options': { sessionName: 'custom name' } } as any
+            await service.before(service['_config'] as any, [], browser)
+            await service.beforeSuite({ title: jasmineSuiteTitle } as any)
+            await service.beforeTest({ fullName: 'foo bar baz', description: 'baz' } as any)
+            expect(got.put).toBeCalledWith(...nameUpdate('custom name'))
+            expect(got.put).not.toBeCalledWith(...nameUpdate('foo bar'))
+        })
+
+        it('names the session from the tracked spec when hooks receive an empty test', async () => {
+            let reporter: { specStarted: (result: object) => void, specDone: () => void } | undefined
+            (globalThis as any).jasmine = { getEnv: () => ({ addReporter: (r: typeof reporter) => { reporter = r } }) }
+            await service.before(service['_config'] as any, [], browser)
+            await service.beforeSuite({ title: jasmineSuiteTitle } as any)
+            reporter!.specStarted({ fullName: 'foo bar baz', description: 'baz' })
+            await service.beforeTest({} as any)
+            expect(got.put).toBeCalledWith(...nameUpdate('foo bar'))
+
+            reporter!.specDone()
+            expect(service['_jasmineCurrentSpec']).toBeUndefined()
+        })
+
+        it('registers the spec tracker once per worker', async () => {
+            const addReporter = vi.fn()
+            ;(globalThis as any).jasmine = { getEnv: () => ({ addReporter }) }
+            await service.before(service['_config'] as any, [], browser)
+            await service.before(service['_config'] as any, [], browser)
+            expect(addReporter).toHaveBeenCalledTimes(1)
+        })
+
+        it('does not name the session after the top-level suite placeholder', async () => {
+            await service.before(service['_config'] as any, [], browser)
+            await service.beforeSuite({ title: jasmineSuiteTitle } as any)
+            await service.beforeTest({} as any)
+            expect(got.put).not.toBeCalledWith(
+                `${sessionBaseUrl}/${sessionId}.json`,
+                expect.objectContaining({ json: expect.objectContaining({ name: expect.anything() }) })
             )
         })
     })

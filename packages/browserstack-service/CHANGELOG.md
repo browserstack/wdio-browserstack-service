@@ -1,5 +1,48 @@
 # @wdio/browserstack-service
 
+## 8.57.1
+
+### Patch Changes
+
+- 94c6cb9: - Users without Test Reporting & Analytics access no longer see a build started message or a build link in the console.
+
+## 8.57.0
+
+### Minor Changes
+
+- 05207bb: - Tests that call `browser.reloadSession()` are now linked to every BrowserStack session they ran on in Test Reporting & Analytics, including sessions created in hooks.
+  - Sessions created by `browser.reloadSession()` in a hook or between two reloads now carry the test's name and a pass/fail status on the Automate dashboard.
+
+### Patch Changes
+
+- 1f07dce: - Fixed a command injection issue in smart test selection, where a crafted git branch name could run shell commands (GHSA-5c46-x3qw-q7j7).
+
+## 8.56.4
+
+### Patch Changes
+
+- 3e82b92: - Upgraded the `tar` dependency to v7 to resolve security advisories.
+
+## 8.56.3
+
+### Patch Changes
+
+- c8e274a: - Fixed tests that run after `browser.reloadSession()` being reported against the previous browser session in Test Reporting & Analytics.
+- 3f7a7da: Refresh the framework session id on `reloadSession()` so tests that run after a reload are reported against the new session instead of the first one.
+
+## 8.56.2
+
+### Patch Changes
+
+- 6e70341: - Fixed the OS name and browser version showing as "Unknown" in Test Reporting & Analytics for sessions on older browsers such as Chrome 87.
+- dced3bf: - Fixed Automate session names staying empty for WebdriverIO v8 Jasmine tests when no `sessionName` capability is set.
+
+## 8.56.1
+
+### Patch Changes
+
+- afaef90: - Fixed accessibility results being attributed outside the test that produced them when using tag-scoped accessibility testing on the BrowserStack CLI flow.
+
 ## 8.56.0
 
 ### Minor Changes

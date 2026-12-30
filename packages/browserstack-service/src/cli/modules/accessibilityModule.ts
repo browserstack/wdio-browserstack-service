@@ -32,8 +32,8 @@ export default class AccessibilityModule extends BaseModule {
     isNonBstackA11y: boolean
     accessibilityConfig: Accessibility
     static MODULE_NAME = 'AccessibilityModule'
-    accessibilityMap: Map<number, boolean>
-    LOG_DISABLED_SHOWN: Map<number, boolean>
+    accessibilityMap: Map<string, boolean>
+    LOG_DISABLED_SHOWN: Map<string, boolean>
     testMetadata: Record<string, any> = {}
     centralAuthA11yConfig: Record<string, unknown> = {}
     centralAuthConfigFetched: boolean = false
@@ -163,6 +163,30 @@ export default class AccessibilityModule extends BaseModule {
 
         } catch (error) {
             this.logger.error(`Error in onBeforeExecute: ${error}`)
+        }
+    }
+
+    /**
+     * browser.reloadSession() keeps the running test but gives it a new session id. The scan gate
+     * is keyed on the session id, so without this the rest of the test is not scanned and its
+     * results are not saved.
+     */
+    onSessionReload(oldSessionId: string, newSessionId: string) {
+        try {
+            if (!oldSessionId || !newSessionId || oldSessionId === newSessionId) {
+                return
+            }
+            if (this.accessibilityMap.has(oldSessionId)) {
+                this.accessibilityMap.set(newSessionId, this.accessibilityMap.get(oldSessionId) as boolean)
+                this.accessibilityMap.delete(oldSessionId)
+                this.logger.debug(`Accessibility scan gate migrated across session reload to ${newSessionId}`)
+            }
+            if (this.LOG_DISABLED_SHOWN.has(oldSessionId)) {
+                this.LOG_DISABLED_SHOWN.set(newSessionId, this.LOG_DISABLED_SHOWN.get(oldSessionId) as boolean)
+                this.LOG_DISABLED_SHOWN.delete(oldSessionId)
+            }
+        } catch (error) {
+            this.logger.error(`Exception in accessibility onSessionReload: ${error}`)
         }
     }
 

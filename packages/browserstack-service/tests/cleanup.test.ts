@@ -4,7 +4,7 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import fs from 'node:fs'
 import * as FunnelTestEvent from '../src/instrumentation/funnelInstrumentation.js'
 import * as bstackLogger from '../src/bstackLogger.js'
-import { BROWSERSTACK_TESTHUB_JWT } from '../src/constants.js'
+import { BROWSERSTACK_TESTHUB_JWT, BROWSERSTACK_TESTHUB_UUID, BROWSERSTACK_OBSERVABILITY } from '../src/constants.js'
 
 const bstackLoggerSpy = vi.spyOn(bstackLogger.BStackLogger, 'logToFile')
 bstackLoggerSpy.mockImplementation(() => {})
@@ -126,6 +126,26 @@ describe('BStackCleanup', () => {
             process.env[BROWSERSTACK_TESTHUB_JWT] = 'jwtToken'
             await BStackCleanup.executeObservabilityCleanup({})
             expect(stopBuildUpstreamSpy).toBeCalledTimes(1)
+        })
+
+        it('prints the build link when test reporting is enabled', async () => {
+            process.env[BROWSERSTACK_TESTHUB_JWT] = 'jwtToken'
+            process.env[BROWSERSTACK_TESTHUB_UUID] = 'build123'
+            process.env[BROWSERSTACK_OBSERVABILITY] = 'true'
+            stopBuildUpstreamSpy.mockResolvedValueOnce({ status: 'success', message: '' } as any)
+            const infoSpy = vi.spyOn(bstackLogger.BStackLogger, 'info').mockImplementation(() => {})
+            await BStackCleanup.executeObservabilityCleanup({})
+            expect(infoSpy).toHaveBeenCalledWith(expect.stringContaining('/builds/build123'))
+        })
+
+        it('does not print the build link when test reporting was turned off by the build start', async () => {
+            process.env[BROWSERSTACK_TESTHUB_JWT] = 'jwtToken'
+            process.env[BROWSERSTACK_TESTHUB_UUID] = 'build123'
+            process.env[BROWSERSTACK_OBSERVABILITY] = 'false'
+            stopBuildUpstreamSpy.mockResolvedValueOnce({ status: 'success', message: '' } as any)
+            const infoSpy = vi.spyOn(bstackLogger.BStackLogger, 'info').mockImplementation(() => {})
+            await BStackCleanup.executeObservabilityCleanup({})
+            expect(infoSpy).not.toHaveBeenCalledWith(expect.stringContaining('/builds/'))
         })
     })
 

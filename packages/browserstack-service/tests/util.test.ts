@@ -3,6 +3,7 @@ import type { LaunchResponse } from '../src/types.js'
 
 import { describe, expect, it, vi, beforeEach, afterEach, beforeAll } from 'vitest'
 import got from 'got'
+import { create } from 'tar'
 import gitRepoInfo from 'git-repo-info'
 import CrashReporter from '../src/crash-reporter.js'
 import logger from '@wdio/logger'
@@ -106,9 +107,7 @@ vi.mock('fs', () => ({
 }))
 
 vi.mock('tar', () => ({
-    default: {
-        create: vi.fn().mockResolvedValue(undefined)
-    }
+    create: vi.fn().mockResolvedValue(undefined)
 }))
 
 vi.mock('formdata-node/file-from-path', () => ({
@@ -860,6 +859,35 @@ describe('launchTestSession', () => {
         expect(result).toEqual(mockResponse)
     })
 
+    it('does not announce the build when the user has no test reporting access', async () => {
+        const mockResponse = {
+            observability: { success: false, code: 403, errors: [{ key: '', message: 'You do not have access to Test Reporting & Analytics' }] },
+            build_hashed_id: 'build_id'
+        }
+        mockedGot.post = vi.fn().mockReturnValue({ json: () => Promise.resolve(mockResponse) } as any)
+        vi.spyOn(testHubUtils, 'getProductMapForBuildStartCall').mockReturnValue({})
+        vi.spyOn(testHubUtils, 'handleErrorForObservability').mockImplementation(() => {
+            process.env[BROWSERSTACK_OBSERVABILITY] = 'false'
+        })
+        const infoSpy = vi.spyOn(bstackLogger.BStackLogger, 'info')
+
+        await launchTestSession({ framework: 'framework', testObservability: true } as any, {}, {}, {})
+        expect(testHubUtils.handleErrorForObservability).toHaveBeenCalledWith(mockResponse.observability)
+        expect(infoSpy).not.toHaveBeenCalledWith(expect.stringContaining('Testhub started with id'))
+        delete process.env[BROWSERSTACK_OBSERVABILITY]
+    })
+
+    it('announces the build when test reporting is granted', async () => {
+        const mockResponse = { observability: { success: true, options: {} }, build_hashed_id: 'build_id', jwt: 'jwt' }
+        mockedGot.post = vi.fn().mockReturnValue({ json: () => Promise.resolve(mockResponse) } as any)
+        vi.spyOn(testHubUtils, 'getProductMapForBuildStartCall').mockReturnValue({})
+        const infoSpy = vi.spyOn(bstackLogger.BStackLogger, 'info')
+
+        await launchTestSession({ framework: 'framework', testObservability: true } as any, {}, {}, {})
+        expect(infoSpy).toHaveBeenCalledWith('Testhub started with id: build_id')
+        delete process.env[BROWSERSTACK_OBSERVABILITY]
+    })
+
     it('includes test_management with testPlanId from options in build start payload', async () => {
         const mockResponse = { build_hashed_id: 'build_id', jwt: 'jwt' }
         mockedGot.post = vi.fn().mockReturnValue({
@@ -1535,6 +1563,10 @@ describe('uploadLogs', function () {
     })
     it('should upload the logs', async function () {
         await expect(uploadLogs('some_user', 'some_key', 'some_uuid')).resolves.not.toThrow()
+        expect(create).toHaveBeenCalledWith(
+            expect.objectContaining({ file: '/tmp/logs.tar', cwd: '/tmp' }),
+            expect.any(Array)
+        )
     })
 })
 
@@ -2401,5 +2433,35 @@ describe('getTestTags', () => {
     it('derives scopes from the jasmine hierarchy when none are supplied', () => {
         const test = { description: 'logs in @smoke', fullName: 'auth @regression logs in @smoke' }
         expect(utils.getTestTags(test as any)).toEqual(['@regression', '@smoke'])
+    })
+})
+
+describe('getSessionPlatformName', () => {
+    it('prefers the W3C platformName', () => {
+        expect(utils.getSessionPlatformName({ platformName: 'Windows', platform: 'WINDOWS' } as WebdriverIO.Capabilities)).toBe('Windows')
+    })
+
+    it('falls back to the JSONWP platform key', () => {
+        expect(utils.getSessionPlatformName({ platform: 'WINDOWS' } as WebdriverIO.Capabilities)).toBe('WINDOWS')
+    })
+
+    it('returns undefined when neither key is present', () => {
+        expect(utils.getSessionPlatformName({} as WebdriverIO.Capabilities)).toBeUndefined()
+        expect(utils.getSessionPlatformName(undefined)).toBeUndefined()
+    })
+})
+
+describe('getSessionBrowserVersion', () => {
+    it('prefers the W3C browserVersion', () => {
+        expect(utils.getSessionBrowserVersion({ browserVersion: '120.0', version: '87.0.4280.66' } as WebdriverIO.Capabilities)).toBe('120.0')
+    })
+
+    it('falls back to the JSONWP version key', () => {
+        expect(utils.getSessionBrowserVersion({ version: '87.0.4280.66' } as WebdriverIO.Capabilities)).toBe('87.0.4280.66')
+    })
+
+    it('returns undefined when neither key is present', () => {
+        expect(utils.getSessionBrowserVersion({} as WebdriverIO.Capabilities)).toBeUndefined()
+        expect(utils.getSessionBrowserVersion(undefined)).toBeUndefined()
     })
 })
