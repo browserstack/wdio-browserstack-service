@@ -374,7 +374,9 @@ export default class AccessibilityModule extends BaseModule {
             if (!testInstance) {
                 return
             }
-            TestFramework.setState(testInstance, TestFrameworkConstants.KEY_TEST_ACCESSIBILITY, this.isTestInScope(args))
+            // Never ran, so never scanned: not an accessibility test whatever its tags (as the cucumber cascade).
+            const inScope = args.neverRan === true ? false : this.isTestInScope(args)
+            TestFramework.setState(testInstance, TestFrameworkConstants.KEY_TEST_ACCESSIBILITY, inScope)
         } catch (error) {
             this.logger.error(`setTestAccessibility: ${error}`)
         }
@@ -395,6 +397,11 @@ export default class AccessibilityModule extends BaseModule {
 
     async onBeforeTest(args: Record<string, unknown>) {
         try {
+            // Nothing to scan or save, and the gate must stay as the last test or hook left it.
+            if (args.neverRan === true) {
+                return
+            }
+
             this.logger.debug('Accessibility before test hook. Starting accessibility scan for this test case.')
             const test = (args.test && typeof args.test === 'object' ? args.test as { title?: string } : {}) || {}
 

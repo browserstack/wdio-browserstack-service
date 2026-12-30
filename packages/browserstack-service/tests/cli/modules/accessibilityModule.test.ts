@@ -376,6 +376,38 @@ describe('AccessibilityModule', () => {
             expect(accessibilityModule.accessibilityMap.get('session-w')).toBe(true)
         })
 
+        it('neither scans nor saves for a test that never ran', async () => {
+            withA11yCaps()
+            vi.mocked(shouldScanTestForAccessibility).mockReturnValue(true)
+            await accessibilityModule.onBeforeExecute()
+            const state: Record<string, unknown> = {}
+            vi.mocked(TestFramework.setState).mockImplementation((_instance: unknown, key: string, value: unknown) => {
+                state[key] = value
+            })
+            mockTestInstance.getData.mockImplementation((key: string) => state[key])
+            vi.spyOn(accessibilityModule as any, 'getDriverExecuteParams').mockResolvedValue({})
+            const sendTestStopEvent = vi.spyOn(accessibilityModule as any, 'sendTestStopEvent').mockResolvedValue(undefined)
+
+            await accessibilityModule.onBeforeTest({ suiteTitle: 'suite', test: { title: 'a test' } })
+            await accessibilityModule.onAfterTest()
+            expect(sendTestStopEvent).toHaveBeenCalledTimes(1)
+
+            await accessibilityModule.onBeforeTest({ suiteTitle: 'suite', test: { title: 'a skipped test' }, neverRan: true })
+            await accessibilityModule.onAfterTest()
+            expect(sendTestStopEvent).toHaveBeenCalledTimes(1)
+        })
+
+        it.each([true, false])('leaves the scan gate at %s for a test that never ran', async (gate) => {
+            withA11yCaps()
+            vi.mocked(shouldScanTestForAccessibility).mockReturnValue(!gate)
+            accessibilityModule.accessibilityMap.set('session-w', gate)
+
+            await accessibilityModule.onBeforeTest({ suiteTitle: 'suite', test: { title: 'a skipped test' }, neverRan: true })
+
+            expect(accessibilityModule.accessibilityMap.get('session-w')).toBe(gate)
+            expect(accessibilityModule.testContextSeen).toBe(false)
+        })
+
         it('keeps the test run uuid once a test is running', async () => {
             withA11yCaps()
             accessibilityModule.isAppAccessibility = true
@@ -524,6 +556,13 @@ describe('AccessibilityModule', () => {
 
             expect(shouldScanTestForAccessibility).toHaveBeenCalledWith('Feature', 'Homepage', {}, world, true)
             expect(TestFramework.setState).toHaveBeenCalledWith(mockTestInstance, 'test_accessibility', true)
+        })
+
+        it('should mark a test that never ran as not an accessibility test, even in scope', () => {
+            vi.mocked(shouldScanTestForAccessibility).mockReturnValue(true)
+            accessibilityModule.setTestAccessibility({ instance: mockTestInstance, test: { title: 'logs in' }, suiteTitle: 'Login', neverRan: true })
+
+            expect(TestFramework.setState).toHaveBeenCalledWith(mockTestInstance, 'test_accessibility', false)
         })
 
         it('should mark an out-of-scope test as not an accessibility test', () => {
