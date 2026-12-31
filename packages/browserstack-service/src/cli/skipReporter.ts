@@ -51,7 +51,9 @@ function mochaResolutionBases(): string[] {
 function loadMochaPrototype(): MochaGrepTarget | undefined {
     for (const base of mochaResolutionBases()) {
         try {
-            const Mocha = createRequire(base)('mocha') as { prototype?: MochaGrepTarget }
+            const loaded = createRequire(base)('mocha')
+            // mocha 12 is ESM: depending on the Node version, require() returns its namespace, not the class
+            const Mocha = (loaded?.Mocha ?? loaded?.default ?? loaded) as { prototype?: MochaGrepTarget }
             if (typeof Mocha?.prototype?.grep === 'function') {
                 return Mocha.prototype
             }

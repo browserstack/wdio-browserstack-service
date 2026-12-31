@@ -1,12 +1,12 @@
 import path from 'node:path'
-import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 
 import TestReporter from '../src/reporter.js'
 import * as bstackLogger from '../src/bstackLogger.js'
 import { BrowserstackCLI } from '../src/cli/index.js'
 import { TestFrameworkState } from '../src/cli/states/testFrameworkState.js'
 import { HookState } from '../src/cli/states/hookState.js'
-import { drainSkipReports } from '../src/cli/skipReporter.js'
+import { drainSkipReports, setMochaGrep } from '../src/cli/skipReporter.js'
 import { getMochaTestHierarchy } from '../src/util.js'
 
 vi.mock('@wdio/reporter', () => import(path.join(process.cwd(), '__mocks__', '@wdio/reporter')))
@@ -129,5 +129,100 @@ describe('scopes of a test mocha failed before wdio started it (SDK-8256)', () =
 
         expect(getMochaTestHierarchy(test)).toEqual([])
         expect(suiteTitle).toBeUndefined()
+    })
+})
+
+/** mocha's `failAffectedTests` also emits `fail` for the tests `mochaOpts.grep` left out */
+describe('tests left out by mocha grep behind a failed hook', () => {
+    let trackEvent: ReturnType<typeof vi.fn>
+
+    async function reportedStarts(openSuites: string[], tests: string[][]) {
+        trackEvent = vi.fn().mockResolvedValue(undefined)
+        vi.spyOn(BrowserstackCLI, 'getInstance').mockReturnValue({
+            isRunning: () => true,
+            getTestFramework: () => ({ trackEvent, pinFailedAttempt: vi.fn() })
+        } as unknown as BrowserstackCLI)
+        const reporter = new TestReporter({})
+        reporter['_config'] = { framework: 'mocha' } as any
+        reporter['_suites'] = openSuites.map((title) => ({ title })) as any
+        for (const titles of tests) {
+            await reporter.onTestFail({
+                title: titles.at(-1),
+                parent: titles.at(-2) ?? '',
+                fullTitle: titles.join('.'),
+                error: new Error('hook failed'),
+                retries: 0
+            } as any)
+        }
+        await drainSkipReports()
+        return trackEvent.mock.calls
+            .filter(([state, hookState]) => state === TestFrameworkState.TEST && hookState === HookState.PRE)
+            .map(([, , args]) => args.test.title)
+    }
+
+    beforeEach(() => {
+        vi.restoreAllMocks()
+        vi.spyOn(bstackLogger.BStackLogger, 'logToFile').mockImplementation(() => {})
+    })
+
+    afterEach(() => {
+        setMochaGrep(undefined)
+    })
+
+    it('are not reported, and the selected test still is', async () => {
+        setMochaGrep({ grep: /^G1 picked$/ })
+        expect(await reportedStarts(['G1'], [['G1', 'picked'], ['G1', 'left out']])).toEqual(['picked'])
+    })
+
+    it('are the only ones reported when the grep is inverted', async () => {
+        setMochaGrep({ grep: /G2 picked/, invert: true })
+        expect(await reportedStarts(['G2'], [['G2', 'picked'], ['G2', 'left out']])).toEqual(['left out'])
+    })
+
+    it('matches describes mocha never opened', async () => {
+        setMochaGrep({ grep: /^G3 Child picked$/ })
+        expect(await reportedStarts(['G3'], [['G3', 'Child', 'left out'], ['G3', 'Child', 'picked']])).toEqual(['picked'])
+    })
+
+    it('reports a selected test whose describes cannot be told apart', async () => {
+        setMochaGrep({ grep: /^G4 Mid Inner Leaf picked$/ })
+        expect(await reportedStarts(['G4'], [['G4', 'Mid', 'Inner', 'Leaf', 'picked'], ['G4', 'Mid', 'Inner', 'Leaf', 'left out']])).toEqual(['picked'])
+    })
+
+    it.each([
+        ['the test title', ['G6'], ['G6', 'Mid', 'Inner', 'Leaf'], 'loads v1.2', /^G6 Mid Inner Leaf loads v1\.2$/],
+        ['an open describe', ['G7 v1.2'], ['G7 v1.2', 'Mid', 'Inner', 'Leaf'], 'G7 picked', /^G7 v1\.2 Mid Inner Leaf G7 picked$/],
+        ['a describe mocha never opened', ['G8'], ['G8', 'Mid v1.2', 'Inner', 'Leaf'], 'G8 picked', /^G8 Mid v1\.2 Inner Leaf G8 picked$/]
+    ])('reports a selected test when %s contains a dot', async (_where, open, describes, title, grep) => {
+        setMochaGrep({ grep })
+        expect(await reportedStarts(open, [[...describes, title], [...describes, 'left out']])).toEqual([title])
+    })
+
+    it('reports a selected test when an unopened describe starts with the title of an earlier one', async () => {
+        setMochaGrep({ grep: /^G9 (upload v1 one|upload v1\.2 Leaf G9 picked)$/ })
+        expect(await reportedStarts(['G9'], [
+            ['G9', 'upload v1', 'one'],
+            ['G9', 'upload v1.2', 'Leaf', 'G9 picked'],
+            ['G9', 'upload v1.2', 'Leaf', 'G9 left out']
+        ])).toEqual(['one', 'G9 picked'])
+    })
+
+    it('reports a selected test when an unopened describe ends with a dot', async () => {
+        setMochaGrep({ grep: /^G11 (Page\. one|Page\. Leaf G11 picked)$/ })
+        expect(await reportedStarts(['G11'], [
+            ['G11', 'Page.', 'one'],
+            ['G11', 'Page.', 'Leaf', 'G11 picked'],
+            ['G11', 'Page.', 'Leaf', 'G11 left out']
+        ])).toEqual(['one', 'G11 picked'])
+    })
+
+    it('reports the test when unopened describes hold too many dots to tell apart', async () => {
+        setMochaGrep({ grep: /nothing matches this/ })
+        const dotted = Array.from({ length: 30 }, (_, i) => i).join('.')
+        expect(await reportedStarts(['G10'], [['G10', dotted, 'Leaf', 'G10 many dots']])).toEqual(['G10 many dots'])
+    })
+
+    it('reports every blocked test without a grep', async () => {
+        expect(await reportedStarts(['G5'], [['G5', 'one'], ['G5', 'two']])).toEqual(['one', 'two'])
     })
 })
