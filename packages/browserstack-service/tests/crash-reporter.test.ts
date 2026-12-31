@@ -102,6 +102,16 @@ describe('CrashReporter', () => {
     })
 
     describe('filterPII', () => {
+        it('should delete user and key from testReportingOptions', () => {
+            const filtered = CrashReporter.filterPII({
+                framework: 'some framework',
+                capabilities: {},
+                services: [['browserstack', { testReportingOptions: { user: 'username', key: 'access-key', projectName: 'name' } }]]
+            } as any)
+
+            expect(filtered.services).toEqual([['browserstack', { testReportingOptions: { projectName: 'name' } }]])
+        })
+
         it('should delete user key from L1', () => {
             const userConfig = {
                 'framework': 'some framework',

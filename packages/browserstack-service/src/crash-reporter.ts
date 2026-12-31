@@ -126,6 +126,7 @@ export default class CrashReporter {
                 if (Array.isArray(serviceArray) && serviceArray.length >= 2 && serviceArray[0] === 'browserstack') {
                     for (let idx = 1; idx < serviceArray.length; idx++) {
                         this.deletePIIKeysFromObject(serviceArray[idx])
+                        serviceArray[idx] && this.deletePIIKeysFromObject(serviceArray[idx].testReportingOptions)
                         serviceArray[idx] && this.deletePIIKeysFromObject(serviceArray[idx].testObservabilityOptions)
                     }
                     finalServices.push(serviceArray)
