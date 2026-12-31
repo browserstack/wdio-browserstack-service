@@ -1,5 +1,12 @@
 # @wdio/browserstack-service
 
+## 8.57.2
+
+### Patch Changes
+
+- 20479af: - Fixed tests outside `includeTagsInTestingScope` / `excludeTagsInTestingScope` being reported as accessibility tests when using the CLI.
+- 99709a9: - Fixed failing commands, such as a click or a script, being run a second time when accessibility testing is on.
+
 ## 8.57.1
 
 ### Patch Changes
