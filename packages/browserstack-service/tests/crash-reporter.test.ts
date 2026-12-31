@@ -78,6 +78,29 @@ describe('CrashReporter', () => {
         })
     })
 
+    describe('filterCapabilities', () => {
+        it('should redact access keys in W3C, legacy and multiremote capabilities', () => {
+            const filtered = CrashReporter.filterCapabilities([
+                { browserName: 'chrome', 'bstack:options': { accessKey: 'secret', os: 'Windows' } },
+                { browserName: 'chrome', 'browserstack.key': 'secret', 'browserstack.accessKey': 'secret' },
+                { browserA: { key: 'secret', capabilities: { browserName: 'edge', 'bstack:options': { accessKey: 'secret' } } } }
+            ] as any)
+
+            expect(filtered).toEqual([
+                { browserName: 'chrome', 'bstack:options': { accessKey: '[REDACTED]', os: 'Windows' } },
+                { browserName: 'chrome', 'browserstack.key': '[REDACTED]', 'browserstack.accessKey': '[REDACTED]' },
+                { browserA: { key: '[REDACTED]', capabilities: { browserName: 'edge', 'bstack:options': { accessKey: '[REDACTED]' } } } }
+            ])
+        })
+
+        it('should not change the capabilities it is given', () => {
+            const capabilities = [{ 'bstack:options': { accessKey: 'secret' } }]
+            CrashReporter.filterCapabilities(capabilities as any)
+
+            expect(capabilities).toEqual([{ 'bstack:options': { accessKey: 'secret' } }])
+        })
+    })
+
     describe('filterPII', () => {
         it('should delete user key from L1', () => {
             const userConfig = {

@@ -111,7 +111,7 @@ export default class CrashReporter {
 
     static filterCapabilities(capabilities: Capabilities.RemoteCapability) {
         const capsCopy = JSON.parse(JSON.stringify(capabilities))
-        this.recursivelyRedactKeysFromObject(capsCopy, ['extensions'])
+        this.recursivelyRedactKeysFromObject(capsCopy, ['extensions', 'key', 'accesskey', 'browserstack.key', 'browserstack.accesskey'])
         return capsCopy
     }
 
