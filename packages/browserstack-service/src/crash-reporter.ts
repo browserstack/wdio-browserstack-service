@@ -111,7 +111,7 @@ export default class CrashReporter {
 
     static filterCapabilities(capabilities: Capabilities.RemoteCapability) {
         const capsCopy = JSON.parse(JSON.stringify(capabilities))
-        this.recursivelyRedactKeysFromObject(capsCopy, ['extensions'])
+        this.recursivelyRedactKeysFromObject(capsCopy, ['extensions', 'key', 'accesskey', 'browserstack.key', 'browserstack.accesskey'])
         return capsCopy
     }
 
@@ -126,6 +126,7 @@ export default class CrashReporter {
                 if (Array.isArray(serviceArray) && serviceArray.length >= 2 && serviceArray[0] === 'browserstack') {
                     for (let idx = 1; idx < serviceArray.length; idx++) {
                         this.deletePIIKeysFromObject(serviceArray[idx])
+                        serviceArray[idx] && this.deletePIIKeysFromObject(serviceArray[idx].testReportingOptions)
                         serviceArray[idx] && this.deletePIIKeysFromObject(serviceArray[idx].testObservabilityOptions)
                     }
                     finalServices.push(serviceArray)
