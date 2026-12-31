@@ -345,6 +345,43 @@ describe('AccessibilityModule', () => {
             expect(_getParamsForAppAccessibility).not.toHaveBeenCalled()
         })
 
+        it('runs a failing command once and passes its error to the test', async () => {
+            withA11yCaps()
+            await accessibilityModule.onBeforeExecute()
+            const failure = new Error('element click intercepted')
+            const orig = vi.fn().mockRejectedValue(failure)
+
+            await expect((accessibilityModule as any).commandWrapper({ name: 'click', class: 'Element' }, orig, 'arg')).rejects.toBe(failure)
+
+            expect(orig).toHaveBeenCalledTimes(1)
+        })
+
+        it('runs a failing command once after the session is gone', async () => {
+            withA11yCaps()
+            await accessibilityModule.onBeforeExecute()
+            const failure = new Error('A sessionId is required for this command')
+            const orig = vi.fn().mockRejectedValue(failure)
+            mockBrowser.sessionId = undefined
+
+            await expect((accessibilityModule as any).commandWrapper({ name: 'click', class: 'Element' }, orig, 'arg')).rejects.toBe(failure)
+
+            expect(orig).toHaveBeenCalledTimes(1)
+        })
+
+        it('still runs the command once when the accessibility part throws', async () => {
+            withA11yCaps()
+            await accessibilityModule.onBeforeExecute()
+            vi.mocked(AutomationFramework.getState).mockImplementation(() => {
+                throw new Error('no tracked instance')
+            })
+            const orig = vi.fn().mockResolvedValue('ok')
+
+            await expect((accessibilityModule as any).commandWrapper({ name: 'click', class: 'Element' }, orig, 'arg')).resolves.toBe('ok')
+
+            expect(orig).toHaveBeenCalledTimes(1)
+            expect(orig).toHaveBeenCalledWith('arg')
+        })
+
         it('skips the scan before a mobile session first navigates, but still runs the command', async () => {
             withA11yCaps()
             accessibilityModule.isAppAccessibility = true
