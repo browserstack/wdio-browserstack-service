@@ -304,6 +304,69 @@ describe('AccessibilityModule', () => {
         })
     })
 
+    describe('setTestAccessibility', () => {
+        const world = { pickle: { tags: [{ name: '@accessibility' }] } }
+
+        beforeEach(() => {
+            accessibilityModule.accessibility = true
+            accessibilityModule.autoScanning = true
+        })
+
+        it('should be prepended to TEST/PRE so TestRunStarted carries the verdict', () => {
+            expect(TestFramework.registerObserver).toHaveBeenCalledWith(
+                TestFrameworkState.TEST,
+                HookState.PRE,
+                expect.any(Function),
+                true
+            )
+        })
+
+        it('should mark an in-scope test as an accessibility test', () => {
+            vi.mocked(shouldScanTestForAccessibility).mockReturnValue(true)
+            accessibilityModule.setTestAccessibility({ instance: mockTestInstance, test: { title: 'Homepage' }, suiteTitle: 'Feature', world })
+
+            expect(shouldScanTestForAccessibility).toHaveBeenCalledWith('Feature', 'Homepage', {}, world, true)
+            expect(TestFramework.setState).toHaveBeenCalledWith(mockTestInstance, 'test_accessibility', true)
+        })
+
+        it('should mark a test that never ran as not an accessibility test, even in scope', () => {
+            vi.mocked(shouldScanTestForAccessibility).mockReturnValue(true)
+            accessibilityModule.setTestAccessibility({ instance: mockTestInstance, test: { title: 'logs in' }, suiteTitle: 'Login', neverRan: true })
+
+            expect(TestFramework.setState).toHaveBeenCalledWith(mockTestInstance, 'test_accessibility', false)
+        })
+
+        it('should mark an out-of-scope test as not an accessibility test', () => {
+            vi.mocked(shouldScanTestForAccessibility).mockReturnValue(false)
+            accessibilityModule.setTestAccessibility({ instance: mockTestInstance, test: { title: 'Basket' }, suiteTitle: 'Feature', world })
+
+            expect(TestFramework.setState).toHaveBeenCalledWith(mockTestInstance, 'test_accessibility', false)
+        })
+
+        it('should keep an in-scope test as an accessibility test when auto-scanning is off', () => {
+            vi.mocked(shouldScanTestForAccessibility).mockReturnValue(true)
+            accessibilityModule.autoScanning = false
+            accessibilityModule.setTestAccessibility({ instance: mockTestInstance, test: { title: 'Homepage' } })
+
+            expect(TestFramework.setState).toHaveBeenCalledWith(mockTestInstance, 'test_accessibility', true)
+        })
+
+        it('should mark no test when the platform does not support accessibility', () => {
+            vi.mocked(shouldScanTestForAccessibility).mockReturnValue(true)
+            accessibilityModule.accessibility = false
+            accessibilityModule.setTestAccessibility({ instance: mockTestInstance, test: { title: 'Homepage' } })
+
+            expect(TestFramework.setState).toHaveBeenCalledWith(mockTestInstance, 'test_accessibility', false)
+        })
+
+        it('should use the 3-arg title match for mocha', () => {
+            vi.mocked(shouldScanTestForAccessibility).mockReturnValue(true)
+            accessibilityModule.setTestAccessibility({ instance: mockTestInstance, test: { title: 'logs in' }, suiteTitle: 'Login' })
+
+            expect(shouldScanTestForAccessibility).toHaveBeenCalledWith('Login', 'logs in', {}, undefined, false)
+        })
+    })
+
     describe('onBeforeTest', () => {
         beforeEach(() => {
             // Mock shouldScanTestForAccessibility to return true for proper test behavior
@@ -358,6 +421,28 @@ describe('AccessibilityModule', () => {
             await accessibilityModule.onBeforeTest(mockArgs)
 
             expect(accessibilityModule.accessibilityMap.get(12345)).toBe(true)
+        })
+
+        it('should not set up or run a scan for a test that never ran', async () => {
+            accessibilityModule.accessibility = true
+            accessibilityModule.autoScanning = true
+            accessibilityModule.config = { accessibilityOptions: {} }
+            const state: Record<string, unknown> = {}
+            vi.mocked(TestFramework.setState).mockImplementation((_instance: unknown, key: string, value: unknown) => {
+                state[key] = value
+            })
+            mockTestInstance.getData.mockImplementation((key: string) => state[key])
+            vi.spyOn(accessibilityModule as any, 'getDriverExecuteParams').mockResolvedValue({})
+            const sendTestStopEvent = vi.spyOn(accessibilityModule as any, 'sendTestStopEvent').mockResolvedValue(undefined)
+
+            await accessibilityModule.onBeforeTest({ suiteTitle: 'Login', test: { title: 'logs in' } })
+            await accessibilityModule.onAfterTest()
+            expect(sendTestStopEvent).toHaveBeenCalledTimes(1)
+
+            await accessibilityModule.onBeforeTest({ suiteTitle: 'Login', test: { title: 'logs in' }, neverRan: true })
+            await accessibilityModule.onAfterTest()
+            expect(sendTestStopEvent).toHaveBeenCalledTimes(1)
+            expect(accessibilityModule.accessibilityMap.has(12345)).toBe(false)
         })
     })
 
