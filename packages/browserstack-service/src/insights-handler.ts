@@ -41,6 +41,7 @@ import type { Capabilities } from '@wdio/types'
 import Listener from './testOps/listener.js'
 import { TESTOPS_SCREENSHOT_ENV } from './constants.js'
 import { BrowserstackCLI } from './cli/index.js'
+import { isExcludedByGrep } from './cli/skipReporter.js'
 import { TestFrameworkState } from './cli/states/testFrameworkState.js'
 import { HookState } from './cli/states/hookState.js'
 import PerformanceTester from './instrumentation/performance/performance-tester.js'
@@ -322,7 +323,7 @@ class _InsightsHandler {
             const sendTestSkip = async (skippedTest: any) => {
 
                 // We only need to send the tests that whose state is not determined yet. The state of tests which is determined will already be sent.
-                if (skippedTest.state === undefined) {
+                if (skippedTest.state === undefined && !isExcludedByGrep(skippedTest)) {
                     const fullTitle = `${skippedTest.parent.title} - ${skippedTest.title}`
                     this._tests[fullTitle] = {
                         uuid: uuidv4(),

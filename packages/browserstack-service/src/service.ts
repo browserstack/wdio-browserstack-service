@@ -34,7 +34,7 @@ import { EVENTS } from './instrumentation/performance/constants.js'
 import { BrowserstackCLI } from './cli/index.js'
 import { TestFrameworkState } from './cli/states/testFrameworkState.js'
 import { HookState } from './cli/states/hookState.js'
-import { markTestStarted, reportSuiteSkipped } from './cli/skipReporter.js'
+import { markTestStarted, reportSuiteSkipped, setMochaGrep } from './cli/skipReporter.js'
 import { AutomationFrameworkState } from './cli/states/automationFrameworkState.js'
 import TestFramework from './cli/frameworks/testFramework.js'
 import { TestFrameworkConstants } from './cli/frameworks/constants/testFrameworkConstants.js'
@@ -95,6 +95,9 @@ export default class BrowserstackService implements Services.ServiceInstance {
         this._percy = isTrue(process.env.BROWSERSTACK_PERCY)
         this._percyCaptureMode = process.env.BROWSERSTACK_PERCY_CAPTURE_MODE
         this._turboScale = this._options.turboScale
+        if (this._config.framework === 'mocha') {
+            setMochaGrep(this._config.mochaOpts)
+        }
 
         PerformanceTester.startMonitoring('performance-report-service.csv')
         if (shouldProcessEventForTesthub('')) {
