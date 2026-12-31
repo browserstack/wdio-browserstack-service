@@ -192,35 +192,34 @@ export default class AccessibilityModule extends BaseModule {
 
     private async commandWrapper(command: any, originFunction: Function, ...args: any[]) {
         try {
-            const autoInstance: AutomationFrameworkInstance = AutomationFramework.getTrackedInstance()
-            const sessionId = AutomationFramework.getState(autoInstance, AutomationFrameworkConstants.KEY_FRAMEWORK_SESSION_ID)
-            // Check if accessibility is still enabled for this session
-            if (sessionId && this.accessibilityMap.get(sessionId)) {
-                const browser = AutomationFramework.getDriver(autoInstance) as WebdriverIO.Browser
-
-                // Perform accessibility scan before command if script is available
-                if (
-                    !command.name.includes('execute') ||
-                    !this.shouldPatchExecuteScript(args.length ? args[0] : null)
-                ) {
-                    try {
-                        await this.performScanCli(browser, command.name)
-                        this.logger.debug(`Accessibility scan performed after ${command.name} command`)
-                    } catch (scanError) {
-                        this.logger.debug(`Error performing accessibility scan after ${command.name}: ${scanError}`)
-                    }
-                }
-            }
-
-            // Execute the original command
-            const result = await originFunction(...args)
-
-            return result
-
+            await this.scanBeforeCommand(command, args)
         } catch (error) {
             this.logger.error(`Error in commandWrapper for ${command.name}: ${error}`)
-            // Still execute the original command even if accessibility scan fails
-            return await originFunction(...args)
+        }
+
+        // Outside the try: a failing user command must reach the test, not run a second time.
+        return originFunction(...args)
+    }
+
+    private async scanBeforeCommand(command: any, args: any[]) {
+        const autoInstance: AutomationFrameworkInstance = AutomationFramework.getTrackedInstance()
+        const sessionId = AutomationFramework.getState(autoInstance, AutomationFrameworkConstants.KEY_FRAMEWORK_SESSION_ID)
+        // Check if accessibility is still enabled for this session
+        if (sessionId && this.accessibilityMap.get(sessionId)) {
+            const browser = AutomationFramework.getDriver(autoInstance) as WebdriverIO.Browser
+
+            // Perform accessibility scan before command if script is available
+            if (
+                !command.name.includes('execute') ||
+                !this.shouldPatchExecuteScript(args.length ? args[0] : null)
+            ) {
+                try {
+                    await this.performScanCli(browser, command.name)
+                    this.logger.debug(`Accessibility scan performed after ${command.name} command`)
+                } catch (scanError) {
+                    this.logger.debug(`Error performing accessibility scan after ${command.name}: ${scanError}`)
+                }
+            }
         }
     }
 
