@@ -1,5 +1,12 @@
 # @wdio/browserstack-service
 
+## 9.46.6
+
+### Patch Changes
+
+- 485d6bd: - Fixed failing commands, such as a click or a script, being run a second time when accessibility testing is on.
+- ced7fa1: - Fixed skipped Mocha tests triggering an accessibility scan, with results saved against a test that never ran, when using the CLI.
+
 ## 9.46.5
 
 ### Patch Changes
