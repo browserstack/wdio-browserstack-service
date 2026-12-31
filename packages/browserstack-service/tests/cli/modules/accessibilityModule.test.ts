@@ -400,6 +400,46 @@ describe('AccessibilityModule', () => {
         })
     })
 
+    describe('commandWrapper', () => {
+        const click = { name: 'click', class: 'Element' }
+
+        beforeEach(() => {
+            accessibilityModule.accessibilityMap.set(12345, true)
+        })
+
+        it('runs a failing command once and passes its error to the test', async () => {
+            const scan = vi.spyOn(accessibilityModule as any, 'performScanCli').mockResolvedValue({})
+            const failure = new Error('element click intercepted')
+            const orig = vi.fn().mockRejectedValue(failure)
+
+            await expect((accessibilityModule as any).commandWrapper(click, orig, 'arg')).rejects.toBe(failure)
+
+            expect(scan).toHaveBeenCalledTimes(1)
+            expect(orig).toHaveBeenCalledTimes(1)
+        })
+
+        it('still runs the command once when the scan fails', async () => {
+            vi.spyOn(accessibilityModule as any, 'performScanCli').mockRejectedValue(new Error('scan failed'))
+            const orig = vi.fn().mockResolvedValue('ok')
+
+            await expect((accessibilityModule as any).commandWrapper(click, orig, 'arg')).resolves.toBe('ok')
+
+            expect(orig).toHaveBeenCalledTimes(1)
+        })
+
+        it('still runs the command once when the accessibility part throws', async () => {
+            vi.mocked(AutomationFramework.getState).mockImplementation(() => {
+                throw new Error('no tracked instance')
+            })
+            const orig = vi.fn().mockResolvedValue('ok')
+
+            await expect((accessibilityModule as any).commandWrapper(click, orig, 'arg')).resolves.toBe('ok')
+
+            expect(orig).toHaveBeenCalledTimes(1)
+            expect(orig).toHaveBeenCalledWith('arg')
+        })
+    })
+
     describe('performScanCli', () => {
         it('should return early when accessibility is disabled', async () => {
             accessibilityModule.accessibility = false
